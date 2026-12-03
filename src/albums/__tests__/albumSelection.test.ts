@@ -28,6 +28,22 @@ describe('buildAlbumSections', () => {
     expect(sections.smart.map((a) => a.id)).toEqual(['s1', 's2']);
   });
 
+  it('年月命名的相簿另外分一組，新的在前', () => {
+    const albums = [album('1', 'Star', 3), album('2', '2023-12', 4), album('3', '2024年5月', 2), album('4', 'Family', 1)];
+
+    const sections = buildAlbumSections(albums, new Set());
+
+    expect(sections.user.map((a) => a.id)).toEqual(['4', '1']);
+    expect(sections.dated.map((a) => a.id)).toEqual(['3', '2']);
+  });
+
+  it('智慧相簿即使名稱像年月也留在系統相簿', () => {
+    const sections = buildAlbumSections([album('s', '2024', 3, 'smart')], new Set());
+
+    expect(sections.smart.map((a) => a.id)).toEqual(['s']);
+    expect(sections.dated).toEqual([]);
+  });
+
   it('隱藏沒有照片的相簿', () => {
     const sections = buildAlbumSections([album('1', 'A', 0), album('2', 'B', 1)], new Set());
 

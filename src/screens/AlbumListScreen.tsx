@@ -1,11 +1,23 @@
+import { Image } from 'expo-image';
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 
+import { useAlbumCover } from '../albums/albumCover';
 import type { AlbumSummary } from '../albums/albumSelection';
 import { useAlbumSelection } from '../albums/useAlbumSelection';
 import { colors } from './theme';
 
+type AlbumSection = {
+  key: string;
+  title: string;
+  data: readonly AlbumSummary[];
+  collapsible?: boolean;
+  total?: number;
+};
+
 export function AlbumListScreen() {
   const state = useAlbumSelection();
+  const [datedExpanded, setDatedExpanded] = useState(false);
 
   if (state.access === 'loading') {
     return <ActivityIndicator style={styles.center} />;
@@ -31,10 +43,19 @@ export function AlbumListScreen() {
     );
   }
 
-  const sections = [
-    { title: '我的相簿', data: state.sections.user },
-    { title: '系統相簿', data: state.sections.smart },
-  ].filter((section) => section.data.length > 0);
+  const datedSelected = state.sections.dated.filter((album) => state.selectedIds.has(album.id)).length;
+  const sections: AlbumSection[] = [
+    { key: 'user', title: '我的相簿', data: state.sections.user },
+    { key: 'smart', title: '系統相簿', data: state.sections.smart },
+    {
+      key: 'dated',
+      title: `按年月的相簿（${state.sections.dated.length}${datedSelected > 0 ? `，已勾選 ${datedSelected}` : ''}）`,
+      // 預設收合，點標題展開
+      data: datedExpanded ? state.sections.dated : [],
+      collapsible: true,
+      total: state.sections.dated.length,
+    },
+  ].filter((section) => (section.total ?? section.data.length) > 0);
 
   return (
     <SectionList
@@ -69,15 +90,44 @@ export function AlbumListScreen() {
       ListEmptyComponent={
         state.loading ? undefined : <Text style={styles.empty}>沒有找到含照片的相簿</Text>
       }
-      renderSectionHeader={({ section }) => <Text style={styles.sectionTitle}>{section.title}</Text>}
+      stickySectionHeadersEnabled
+      renderSectionHeader={({ section }) =>
+        section.collapsible ? (
+          <Pressable onPress={() => setDatedExpanded((v) => !v)} accessibilityRole="button">
+            <Text style={styles.sectionTitle}>
+              {datedExpanded ? '▾' : '▸'} {section.title}
+            </Text>
+          </Pressable>
+        ) : (
+          <Text style={styles.sectionTitle}>{section.title}</Text>
+        )
+      }
       renderItem={({ item }) => (
-        <AlbumRow album={item} selected={state.selectedIds.has(item.id)} onToggle={() => state.toggle(item)} />
+        <AlbumRow
+          album={item}
+          selected={state.selectedIds.has(item.id)}
+          coverVersion={state.coverVersion}
+          onToggle={() => state.toggle(item)}
+        />
       )}
     />
   );
 }
 
-function AlbumRow({ album, selected, onToggle }: { album: AlbumSummary; selected: boolean; onToggle: () => void }) {
+const THUMB_SIZE = 52;
+
+function AlbumRow({
+  album,
+  selected,
+  coverVersion,
+  onToggle,
+}: {
+  album: AlbumSummary;
+  selected: boolean;
+  coverVersion: number;
+  onToggle: () => void;
+}) {
+  const coverUri = useAlbumCover(album.id, coverVersion);
   return (
     <Pressable
       onPress={onToggle}
@@ -88,6 +138,12 @@ function AlbumRow({ album, selected, onToggle }: { album: AlbumSummary; selected
       <View style={[styles.checkbox, selected && styles.checkboxOn]}>
         {selected && <Text style={styles.checkmark}>✓</Text>}
       </View>
+      {coverUri ? (
+        // ph:// 只能用 expo-image 顯示（RN 內建 Image 不支援）
+        <Image source={{ uri: coverUri }} style={styles.thumb} contentFit="cover" recyclingKey={album.id} transition={100} />
+      ) : (
+        <View style={[styles.thumb, styles.thumbEmpty]} />
+      )}
       <Text style={styles.rowTitle} numberOfLines={1}>
         {album.title}
       </Text>
@@ -141,7 +197,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: 20,
-    paddingVertical: 12,
+    paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
@@ -157,6 +213,8 @@ const styles = StyleSheet.create({
   },
   checkboxOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   checkmark: { color: '#fff', fontWeight: '700' },
+  thumb: { width: THUMB_SIZE, height: THUMB_SIZE, borderRadius: 6 },
+  thumbEmpty: { backgroundColor: colors.pressed },
   rowTitle: { flex: 1, fontSize: 16 },
   rowCount: { color: colors.muted, fontVariant: ['tabular-nums'] },
   notice: { flex: 1, justifyContent: 'center', padding: 24, gap: 16 },

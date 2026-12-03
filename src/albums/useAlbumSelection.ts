@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking } from 'react-native';
 
 import { getDatabase } from '../db/database';
+import { clearAlbumCoverCache } from './albumCover';
 import { loadAlbumSummaries } from './albumLibrary';
 import {
   type AlbumSummary,
@@ -50,9 +51,15 @@ export function useAlbumSelection() {
       });
   }, []);
 
+  // 相簿內容變動後遞增，讓各列重新查封面
+  const [coverVersion, setCoverVersion] = useState(0);
+
   const fetchAlbums = useCallback(async () => {
     try {
-      setLoadedAlbums(await loadAlbumSummaries());
+      const result = await loadAlbumSummaries();
+      clearAlbumCoverCache();
+      setCoverVersion((v) => v + 1);
+      setLoadedAlbums(result);
       setError(null);
     } catch (err) {
       console.error('[albums] load albums failed', err);
@@ -148,6 +155,7 @@ export function useAlbumSelection() {
     error,
     sections,
     selectedIds,
+    coverVersion,
     selectedAlbums: reconciled.present,
     missingAlbums: canRead && !loading && albums.length > 0 ? missingAlbums : [],
     duplicateTitles,
