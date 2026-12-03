@@ -33,7 +33,14 @@
           "photosPermission": "讀取你選擇的相簿照片，以備份到你的 Google Drive。",
           "savePhotosPermission": false
         }
-      ]
+      ],
+      [
+        "@react-native-google-signin/google-signin",
+        {
+          "iosUrlScheme": "com.googleusercontent.apps.115033090918-sgqfcscm42u4rslq7n13300u81hf9ek5"
+        }
+      ],
+      "expo-sqlite"
     ]
   }
 }
