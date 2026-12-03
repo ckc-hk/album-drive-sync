@@ -1,0 +1,90 @@
+import { useCallback, useRef, useState } from 'react';
+
+import { getAccessToken } from '../auth/googleAuth';
+import { DRIVE_ROOT_FOLDER_NAME } from '../config';
+import { getDatabase } from '../db/database';
+import { createDriveClient } from '../drive/driveClient';
+import { createSqliteBackupRecords } from './backupRecords';
+import { type AlbumToBackUp, type BackupProgress, type BackupSummary, runBackup } from './backupRunner';
+import { clearPendingUploadFiles, nativeMedia } from './nativeMedia';
+import { nativeUploader } from './nativeUploader';
+
+/**
+ * 一批同時交給 iOS 背景上傳的張數。越大，App 切到背景後能繼續傳的越多，
+ * 但暫存空間也越大（每張照片先複製一份）。
+ */
+const UPLOAD_BATCH_SIZE = 25;
+
+export type BackupState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'running'; readonly progress: BackupProgress | null; readonly cancelling: boolean }
+  | { readonly kind: 'finished'; readonly summary: BackupSummary }
+  | { readonly kind: 'error'; readonly message: string };
+
+export function useBackup() {
+  const [state, setState] = useState<BackupState>({ kind: 'idle' });
+  const controllerRef = useRef<AbortController | null>(null);
+
+  const start = useCallback(async (albums: readonly AlbumToBackUp[]) => {
+    if (controllerRef.current) return; // 已在執行
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setState({ kind: 'running', progress: null, cancelling: false });
+
+    let records: ReturnType<typeof createSqliteBackupRecords> | null = null;
+    let runId: number | null = null;
+    try {
+      records = createSqliteBackupRecords(await getDatabase());
+      runId = await records.startRun();
+      console.log(`[backup] start run ${runId}: ${albums.map((a) => a.title).join('、')}`);
+      clearPendingUploadFiles();
+      const summary = await runBackup(
+        albums,
+        {
+          rootFolderName: DRIVE_ROOT_FOLDER_NAME,
+          batchSize: UPLOAD_BATCH_SIZE,
+          drive: createDriveClient(getAccessToken),
+          media: nativeMedia,
+          uploader: nativeUploader,
+          records,
+        },
+        {
+          signal: controller.signal,
+          onProgress: (progress) =>
+            setState((prev) =>
+              prev.kind === 'running' ? { ...prev, progress } : { kind: 'running', progress, cancelling: false },
+            ),
+        },
+      );
+      console.log(
+        `[backup] run ${runId} ${summary.cancelled ? 'cancelled' : 'completed'}: ` +
+          `uploaded=${summary.uploaded} already=${summary.alreadyBackedUp} failed=${summary.failed.length}`,
+      );
+      summary.failed.slice(0, 10).forEach((f) => console.log(`[backup] failed ${f.albumTitle} ${f.assetId}: ${f.message}`));
+      await records.finishRun(runId, {
+        status: summary.cancelled ? 'cancelled' : 'completed',
+        uploaded: summary.uploaded,
+        failed: summary.failed.length,
+      });
+      setState({ kind: 'finished', summary });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[backup] run failed', error);
+      if (records && runId !== null) {
+        await records.finishRun(runId, { status: 'failed', uploaded: 0, failed: 0, message }).catch(() => undefined);
+      }
+      setState({ kind: 'error', message });
+    } finally {
+      controllerRef.current = null;
+    }
+  }, []);
+
+  const cancel = useCallback(() => {
+    controllerRef.current?.abort();
+    setState((prev) => (prev.kind === 'running' ? { ...prev, cancelling: true } : prev));
+  }, []);
+
+  const reset = useCallback(() => setState({ kind: 'idle' }), []);
+
+  return { state, start, cancel, reset };
+}

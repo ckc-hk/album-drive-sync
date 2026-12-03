@@ -4,8 +4,10 @@ import { ActivityIndicator, Pressable, SectionList, StyleSheet, Text, View } fro
 
 import { useAlbumCover } from '../albums/albumCover';
 import type { AlbumSummary } from '../albums/albumSelection';
-import { useAlbumSelection } from '../albums/useAlbumSelection';
+import type { useAlbumSelection } from '../albums/useAlbumSelection';
 import { colors } from './theme';
+
+type AlbumSelectionState = ReturnType<typeof useAlbumSelection>;
 
 type AlbumSection = {
   key: string;
@@ -15,8 +17,8 @@ type AlbumSection = {
   total?: number;
 };
 
-export function AlbumListScreen() {
-  const state = useAlbumSelection();
+/** locked：備份進行中時不能改勾選 */
+export function AlbumListScreen({ state, locked }: { state: AlbumSelectionState; locked?: boolean }) {
   const [datedExpanded, setDatedExpanded] = useState(false);
 
   if (state.access === 'loading') {
@@ -107,7 +109,9 @@ export function AlbumListScreen() {
           album={item}
           selected={state.selectedIds.has(item.id)}
           coverVersion={state.coverVersion}
-          onToggle={() => state.toggle(item)}
+          onToggle={() => {
+            if (!locked) state.toggle(item);
+          }}
         />
       )}
     />

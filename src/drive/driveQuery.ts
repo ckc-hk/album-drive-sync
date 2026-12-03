@@ -19,6 +19,20 @@ export function folderByNameQuery(name: string, parentId?: string): string {
   ].join(' and ');
 }
 
+function appPropertyClause(key: string, value: string): string {
+  return `appProperties has { key=${quoteQueryValue(key)} and value=${quoteQueryValue(value)} }`;
+}
+
+/** 用自訂屬性（例如相簿 id）找父資料夾底下的資料夾；使用者改了資料夾名稱也找得到。 */
+export function folderByAppPropertyQuery(key: string, value: string, parentId: string): string {
+  return [childFoldersQuery(parentId), appPropertyClause(key, value)].join(' and ');
+}
+
+/** 列出資料夾內帶有指定自訂屬性的檔案（用來查哪些照片已上傳）。 */
+export function filesWithAppPropertyQuery(folderId: string, key: string, value: string): string {
+  return [`${quoteQueryValue(folderId)} in parents`, 'trashed = false', appPropertyClause(key, value)].join(' and ');
+}
+
 /** 列出某個父資料夾底下所有未刪除的子資料夾。 */
 export function childFoldersQuery(parentId: string): string {
   return [

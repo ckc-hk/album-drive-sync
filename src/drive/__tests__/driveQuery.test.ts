@@ -1,4 +1,27 @@
-import { childFoldersQuery, folderByNameQuery, quoteQueryValue } from '../driveQuery';
+import {
+  childFoldersQuery,
+  filesWithAppPropertyQuery,
+  folderByAppPropertyQuery,
+  folderByNameQuery,
+  quoteQueryValue,
+} from '../driveQuery';
+
+describe('folderByAppPropertyQuery', () => {
+  it('用自訂屬性找父資料夾底下的資料夾（不受改名影響）', () => {
+    expect(folderByAppPropertyQuery('adsAlbumId', "a'b", 'root1')).toBe(
+      "mimeType = 'application/vnd.google-apps.folder' and 'root1' in parents and trashed = false" +
+        " and appProperties has { key='adsAlbumId' and value='a\\'b' }",
+    );
+  });
+});
+
+describe('filesWithAppPropertyQuery', () => {
+  it('列出資料夾內帶有指定自訂屬性的檔案', () => {
+    expect(filesWithAppPropertyQuery('folder1', 'adsAlbumId', 'x')).toBe(
+      "'folder1' in parents and trashed = false and appProperties has { key='adsAlbumId' and value='x' }",
+    );
+  });
+});
 
 describe('quoteQueryValue', () => {
   it('用單引號包起來', () => {
