@@ -22,12 +22,16 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Expo SDK 58 的 expo-modules-jsi 需要 Swift 6.2（Xcode 26+）；macos-15 預設 Xcode 16.4 會失敗
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       CONFIGURATION: ${{ inputs.profile == 'release' && 'Release' || 'Debug' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: 顯示 Xcode / Swift 版本
+        run: xcodebuild -version && swift --version
 
       - uses: actions/setup-node@v4
         with:
