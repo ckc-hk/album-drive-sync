@@ -4,7 +4,9 @@ import {
   assignFolderNames,
   buildAppProperties,
   chunk,
+  creationTimeToIso,
   driveFileName,
+  isStaleTempFile,
   mimeTypeForFile,
   pendingAssetIds,
   uploadedAssetsFromDrive,
@@ -49,6 +51,34 @@ describe('assignFolderNames', () => {
 
   it('空白名稱改用「未命名相簿」', () => {
     expect(assignFolderNames([{ id: 'a', title: '  ' }]).get('a')).toBe('未命名相簿');
+  });
+});
+
+describe('creationTimeToIso', () => {
+  it('expo-media-library 給的是「秒」，轉成 ISO 8601', () => {
+    expect(creationTimeToIso(1717200000)).toBe('2024-06-01T00:00:00.000Z');
+  });
+
+  it('沒有時間或不合理時回傳 undefined', () => {
+    expect(creationTimeToIso(null)).toBeUndefined();
+    expect(creationTimeToIso(0)).toBeUndefined();
+    expect(creationTimeToIso(Number.NaN)).toBeUndefined();
+  });
+});
+
+describe('isStaleTempFile', () => {
+  const hour = 60 * 60 * 1000;
+
+  it('超過保留時間的暫存檔可以刪', () => {
+    expect(isStaleTempFile(0, 25 * hour, 24 * hour)).toBe(true);
+  });
+
+  it('較新的暫存檔可能還在背景上傳，保留', () => {
+    expect(isStaleTempFile(20 * hour, 25 * hour, 24 * hour)).toBe(false);
+  });
+
+  it('讀不到修改時間時保留', () => {
+    expect(isStaleTempFile(null, 25 * hour, 24 * hour)).toBe(false);
   });
 });
 

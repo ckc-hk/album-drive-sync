@@ -47,6 +47,21 @@ export function assignFolderNames(
   return result;
 }
 
+/** expo-media-library 的拍攝時間是「秒」；轉成 Drive createdTime 用的 ISO 8601。 */
+export function creationTimeToIso(seconds: number | null): string | undefined {
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  return new Date(seconds * 1000).toISOString();
+}
+
+/**
+ * 暫存檔是否可以刪：太新的可能還在 iOS 背景上傳中（App 被關掉後系統仍會繼續），先保留。
+ * modificationTimeMs 為毫秒（expo-file-system 的 File.modificationTime）。
+ */
+export function isStaleTempFile(modificationTimeMs: number | null, nowMs: number, maxAgeMs: number): boolean {
+  if (modificationTimeMs === null) return false;
+  return nowMs - modificationTimeMs > maxAgeMs;
+}
+
 type DriveFileLike = {
   readonly id: string;
   readonly name?: string;

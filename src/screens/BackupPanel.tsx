@@ -49,8 +49,8 @@ export function BackupPanel({ backup, selectedAlbums, signedIn }: Props) {
               上傳 {state.summary.uploaded} 張・先前已備份 {state.summary.alreadyBackedUp} 張
               {state.summary.failed.length > 0 ? `・失敗 ${state.summary.failed.length} 張` : ''}
             </Text>
-            {state.summary.failed.slice(0, 3).map((f) => (
-              <Text key={`${f.albumTitle}-${f.assetId}`} style={styles.error} numberOfLines={2}>
+            {state.summary.failed.slice(0, 3).map((f, index) => (
+              <Text key={`${index}-${f.assetId ?? 'album'}`} style={styles.error} numberOfLines={2}>
                 {f.albumTitle}：{f.message}
               </Text>
             ))}

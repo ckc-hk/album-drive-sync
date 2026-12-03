@@ -69,7 +69,8 @@ export type BackupProgress = {
 
 export type BackupFailure = {
   readonly albumTitle: string;
-  readonly assetId: string;
+  /** null = 整個相簿失敗（例如相簿被刪除、讀不到清單） */
+  readonly assetId: string | null;
   readonly message: string;
 };
 
@@ -117,16 +118,21 @@ type Counters = { uploaded: number; alreadyBackedUp: number; failed: BackupFailu
 
 type PreparedUpload = { prepared: PreparedAsset; sessionUri: string };
 
-/** 前景：逐張準備檔案並建立續傳 session；失敗的記下來，其餘回傳。 */
+/**
+ * 前景：逐張準備檔案並建立續傳 session；失敗的記下來，其餘回傳。
+ * 使用者按停止時不再準備新的，已準備好的照樣回傳（讓它們傳完，不算失敗）。
+ */
 async function prepareBatch(
   assetIds: readonly string[],
   album: AlbumToBackUp,
   folder: DriveFolder,
   deps: BackupDeps,
   onFailure: (assetId: string, error: unknown) => void,
+  signal?: AbortSignal,
 ): Promise<PreparedUpload[]> {
   const ready: PreparedUpload[] = [];
   for (const assetId of assetIds) {
+    if (signal?.aborted) break;
     let prepared: PreparedAsset | null = null;
     try {
       prepared = await deps.media.prepare(assetId);
@@ -162,7 +168,9 @@ async function backUpAlbum(
   const uploaded = uploadedAssetsFromDrive(
     await deps.drive.listFilesWithAppProperty(folder.id, APP_PROPERTY_ALBUM_ID, album.id),
   );
-  await deps.records.replaceAlbum(album.id, uploaded);
+  await deps.records.replaceAlbum(album.id, uploaded).catch((error: unknown) => {
+    console.warn('[backup] replaceAlbum failed', album.id, error);
+  });
 
   const pending = pendingAssetIds(allIds, new Set(uploaded.keys()));
   counters.alreadyBackedUp += allIds.length - pending.length;
@@ -188,20 +196,22 @@ async function backUpAlbum(
   report('preparing');
   for (const batch of chunk(pending, deps.batchSize)) {
     if (options.signal?.aborted) return;
-    const ready = await prepareBatch(batch, album, folder, deps, fail);
+    const ready = await prepareBatch(batch, album, folder, deps, fail, options.signal);
     report('uploading');
 
-    // 整批同時交給系統的背景上傳；App 被暫停時系統會繼續傳
+    // 整批同時交給系統的背景上傳；App 被暫停時系統會繼續傳。
+    // 不傳取消訊號：按停止只是不開始下一批，已交出的這一批讓它傳完。
     const results = await Promise.allSettled(
-      ready.map(({ prepared, sessionUri }) => deps.uploader.upload(sessionUri, prepared, options.signal)),
+      ready.map(({ prepared, sessionUri }) => deps.uploader.upload(sessionUri, prepared)),
     );
+    ready.forEach(({ prepared }) => prepared.cleanup());
+
     for (const [index, result] of results.entries()) {
       const { prepared } = ready[index];
-      prepared.cleanup();
       if (result.status === 'fulfilled') {
-        await deps.records.markUploaded(album.id, prepared.assetId, result.value.fileId);
         counters.uploaded += 1;
         albumDone += 1;
+        await recordUploaded(deps, album.id, prepared.assetId, result.value.fileId);
       } else {
         fail(prepared.assetId, result.reason);
       }
@@ -209,6 +219,15 @@ async function backUpAlbum(
     }
   }
   report('done');
+}
+
+/** 本機紀錄只是快取（去重以 Drive 為準），寫入失敗只記警告。 */
+async function recordUploaded(deps: BackupDeps, albumId: string, assetId: string, fileId: string): Promise<void> {
+  try {
+    await deps.records.markUploaded(albumId, assetId, fileId);
+  } catch (error) {
+    console.warn('[backup] markUploaded failed', albumId, assetId, error);
+  }
 }
 
 export async function runBackup(
@@ -222,7 +241,13 @@ export async function runBackup(
 
   for (const [index, album] of albums.entries()) {
     if (options.signal?.aborted) break;
-    await backUpAlbum(album, index, albums.length, folders.get(album.id)!, deps, counters, options);
+    try {
+      await backUpAlbum(album, index, albums.length, folders.get(album.id)!, deps, counters, options);
+    } catch (error) {
+      // 單一相簿失敗（被刪除、權限改變、Drive 暫時錯誤）不影響其他相簿
+      console.warn('[backup] album failed', album.title, error);
+      counters.failed.push({ albumTitle: album.title, assetId: null, message: errorMessage(error) });
+    }
   }
 
   return {

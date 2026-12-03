@@ -6,7 +6,7 @@ import { getDatabase } from '../db/database';
 import { createDriveClient } from '../drive/driveClient';
 import { createSqliteBackupRecords } from './backupRecords';
 import { type AlbumToBackUp, type BackupProgress, type BackupSummary, runBackup } from './backupRunner';
-import { clearPendingUploadFiles, nativeMedia } from './nativeMedia';
+import { clearStaleUploadFiles, nativeMedia } from './nativeMedia';
 import { nativeUploader } from './nativeUploader';
 
 /**
@@ -37,7 +37,7 @@ export function useBackup() {
       records = createSqliteBackupRecords(await getDatabase());
       runId = await records.startRun();
       console.log(`[backup] start run ${runId}: ${albums.map((a) => a.title).join('、')}`);
-      clearPendingUploadFiles();
+      clearStaleUploadFiles();
       const summary = await runBackup(
         albums,
         {
@@ -51,9 +51,7 @@ export function useBackup() {
         {
           signal: controller.signal,
           onProgress: (progress) =>
-            setState((prev) =>
-              prev.kind === 'running' ? { ...prev, progress } : { kind: 'running', progress, cancelling: false },
-            ),
+            setState((prev) => (prev.kind === 'running' ? { ...prev, progress } : prev)),
         },
       );
       console.log(
@@ -61,12 +59,15 @@ export function useBackup() {
           `uploaded=${summary.uploaded} already=${summary.alreadyBackedUp} failed=${summary.failed.length}`,
       );
       summary.failed.slice(0, 10).forEach((f) => console.log(`[backup] failed ${f.albumTitle} ${f.assetId}: ${f.message}`));
-      await records.finishRun(runId, {
-        status: summary.cancelled ? 'cancelled' : 'completed',
-        uploaded: summary.uploaded,
-        failed: summary.failed.length,
-      });
       setState({ kind: 'finished', summary });
+      // 歷史紀錄寫入失敗不影響已完成的備份結果
+      await records
+        .finishRun(runId, {
+          status: summary.cancelled ? 'cancelled' : 'completed',
+          uploaded: summary.uploaded,
+          failed: summary.failed.length,
+        })
+        .catch((error: unknown) => console.warn('[backup] finishRun failed', error));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('[backup] run failed', error);

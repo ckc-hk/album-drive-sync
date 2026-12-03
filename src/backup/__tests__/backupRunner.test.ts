@@ -179,6 +179,85 @@ describe('runBackup', () => {
     expect(fakes.marked).toEqual(['A:a1']);
   });
 
+  it('準備階段按停止：已準備好的照完傳完，其餘不算失敗', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3', 'a4'] } });
+    const controller = new AbortController();
+    const prepare = fakes.deps.media.prepare;
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      batchSize: 4,
+      media: {
+        ...fakes.deps.media,
+        prepare: async (assetId) => {
+          const prepared = await prepare(assetId);
+          if (assetId === 'a2') controller.abort();
+          return prepared;
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA], deps, { signal: controller.signal });
+
+    expect(summary).toMatchObject({ cancelled: true, uploaded: 2, failed: [] });
+    expect(fakes.uploadCalls).toEqual(['a1', 'a2']);
+  });
+
+  it('寫本機紀錄失敗不影響上傳結果，暫存檔照樣清掉', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      records: {
+        ...fakes.deps.records,
+        markUploaded: async () => {
+          throw new Error('database is locked');
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA], deps);
+
+    expect(summary).toMatchObject({ uploaded: 2, failed: [] });
+    expect(fakes.cleaned.sort()).toEqual(['a1', 'a2']);
+  });
+
+  it('某個相簿整個讀不到時記為失敗，繼續下一個相簿', async () => {
+    const fakes = createFakes({ albumAssets: { B: ['b1'] } });
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      media: {
+        ...fakes.deps.media,
+        listImageAssetIds: async (albumId) => {
+          if (albumId === 'A') throw new Error('相簿不存在');
+          return fakes.deps.media.listImageAssetIds(albumId);
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA, albumB], deps);
+
+    expect(summary.uploaded).toBe(1);
+    expect(summary.failed).toEqual([{ albumTitle: '旅行', assetId: null, message: '相簿不存在' }]);
+  });
+
+  it('不把取消訊號傳給上傳（交出的這一批讓它傳完）', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+    const signals: (AbortSignal | undefined)[] = [];
+    const upload = fakes.deps.uploader.upload;
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      uploader: {
+        upload: async (uri, prepared, signal) => {
+          signals.push(signal);
+          return upload(uri, prepared);
+        },
+      },
+    };
+
+    await runBackup([albumA], deps, { signal: new AbortController().signal });
+
+    expect(signals).toEqual([undefined]);
+  });
+
   it('取消後不再開始下一批，已完成的保留', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3', 'a4', 'a5'] } });
     const controller = new AbortController();
