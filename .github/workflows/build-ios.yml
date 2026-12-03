@@ -1,0 +1,97 @@
+# 在 GitHub 的 macOS runner 上編出無簽名 .ipa，發佈到 Releases，再用 iPhone 的 SideStore 自簽安裝。
+# Windows 不能跑 Xcode / CocoaPods，所以 prebuild、pod install、xcodebuild 全在這裡做。
+#
+# 手動觸發：GitHub → Actions → Build iOS → Run workflow，選 profile：
+#   dev     = Debug + expo-dev-client，裝一次後改 JS 直接連 Windows 上的 Metro 即時更新
+#   release = Release，JS 打包進 App，可離線使用
+#
+# 注意：私有 repo 的 macOS runner 分鐘數按 10 倍計，免費額度很快用完；公開 repo 不計費。
+name: Build iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'dev（開發用，連 Metro）或 release（正式安裝包）'
+        type: choice
+        options: [dev, release]
+        default: dev
+
+permissions:
+  contents: write   # 建立 Release 用
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CONFIGURATION: ${{ inputs.profile == 'release' && 'Release' || 'Debug' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: 安裝 JS 相依套件
+        run: npm ci
+
+      - name: 產生 ios/ 原生專案（權限宣告來自 app.json 的 plugins）
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: pod install
+        working-directory: ios
+        run: pod install
+
+      - name: 找出 workspace 與 scheme
+        id: names
+        working-directory: ios
+        run: |
+          WS=$(ls -d *.xcworkspace | head -1)
+          SCHEME="${WS%.xcworkspace}"
+          echo "workspace=$WS" >> "$GITHUB_OUTPUT"
+          echo "scheme=$SCHEME" >> "$GITHUB_OUTPUT"
+          echo "workspace=$WS scheme=$SCHEME"
+
+      - name: xcodebuild（不簽名）
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -workspace "${{ steps.names.outputs.workspace }}" \
+            -scheme "${{ steps.names.outputs.scheme }}" \
+            -configuration "$CONFIGURATION" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tail -n 200
+
+      - name: 封裝成 unsigned.ipa
+        id: ipa
+        run: |
+          APP=$(ls -d ios/build/Build/Products/${CONFIGURATION}-iphoneos/*.app | head -1)
+          test -n "$APP" || { echo "找不到 .app"; exit 1; }
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          NAME="${{ steps.names.outputs.scheme }}-${{ inputs.profile }}-${{ github.run_number }}.ipa"
+          zip -qry "$NAME" Payload
+          echo "file=$NAME" >> "$GITHUB_OUTPUT"
+          ls -lh "$NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.ipa.outputs.file }}
+          path: ${{ steps.ipa.outputs.file }}
+
+      # iPhone 上的 SideStore 要直接下載網址，Actions artifact 需要登入且包成 zip，所以另外發 Release
+      - name: 發佈到 GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.profile }}-${{ github.run_number }}"
+          PRE=""
+          if [ "${{ inputs.profile }}" = "dev" ]; then PRE="--prerelease"; fi
+          gh release create "$TAG" "${{ steps.ipa.outputs.file }}" \
+            --title "$TAG" --notes "commit ${GITHUB_SHA::7}，profile=${{ inputs.profile }}" $PRE

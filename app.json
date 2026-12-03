@@ -1,13 +1,17 @@
 {
   "expo": {
-    "name": "album-drive-sync",
+    "name": "AlbumDriveSync",
     "slug": "album-drive-sync",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.ckc.albumdrivesync",
+      "infoPlist": {
+        "CFBundleDisplayName": "相簿備份"
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -20,6 +24,16 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-image",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "讀取你選擇的相簿照片，以備份到你的 Google Drive。",
+          "savePhotosPermission": false
+        }
+      ]
+    ]
   }
 }
