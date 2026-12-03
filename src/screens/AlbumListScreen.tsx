@@ -1,0 +1,169 @@
+import { ActivityIndicator, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
+
+import type { AlbumSummary } from '../albums/albumSelection';
+import { useAlbumSelection } from '../albums/useAlbumSelection';
+import { colors } from './theme';
+
+export function AlbumListScreen() {
+  const state = useAlbumSelection();
+
+  if (state.access === 'loading') {
+    return <ActivityIndicator style={styles.center} />;
+  }
+
+  if (state.access === 'undetermined') {
+    return (
+      <Notice
+        text="需要讀取相簿，才能列出要備份的相簿。"
+        action="允許讀取相簿"
+        onPress={() => state.requestPermission()}
+      />
+    );
+  }
+
+  if (state.access === 'denied') {
+    return (
+      <Notice
+        text="已拒絕讀取相簿。請到「設定 → 相簿備份 → 照片」改為「完整取用」。"
+        action="打開設定"
+        onPress={state.openSettings}
+      />
+    );
+  }
+
+  const sections = [
+    { title: '我的相簿', data: state.sections.user },
+    { title: '系統相簿', data: state.sections.smart },
+  ].filter((section) => section.data.length > 0);
+
+  return (
+    <SectionList
+      sections={sections}
+      keyExtractor={(album) => album.id}
+      refreshing={state.loading}
+      onRefresh={state.reloadAlbums}
+      contentContainerStyle={styles.listContent}
+      ListHeaderComponent={
+        <View style={styles.header}>
+          <Text style={styles.summary}>已勾選 {state.selectedIds.size} 個相簿</Text>
+          {state.access === 'limited' && (
+            <Banner
+              text="目前只允許存取「選取的照片」，相簿內未選取的照片不會備份。"
+              action="選擇更多照片"
+              onPress={state.pickMorePhotos}
+            />
+          )}
+          {state.missingAlbums.length > 0 && (
+            <Banner
+              text={`找不到之前勾選的相簿：${state.missingAlbums.map((a) => a.title).join('、')}`}
+              action="從勾選中移除"
+              onPress={() => state.forgetMissing(state.missingAlbums.map((a) => a.id))}
+            />
+          )}
+          {state.duplicateTitles.size > 0 && (
+            <Banner text={`有相簿同名：${[...state.duplicateTitles].join('、')}。備份時會放進不同名稱的資料夾。`} />
+          )}
+          {state.error && <Text style={styles.error}>{state.error}</Text>}
+        </View>
+      }
+      ListEmptyComponent={
+        state.loading ? undefined : <Text style={styles.empty}>沒有找到含照片的相簿</Text>
+      }
+      renderSectionHeader={({ section }) => <Text style={styles.sectionTitle}>{section.title}</Text>}
+      renderItem={({ item }) => (
+        <AlbumRow album={item} selected={state.selectedIds.has(item.id)} onToggle={() => state.toggle(item)} />
+      )}
+    />
+  );
+}
+
+function AlbumRow({ album, selected, onToggle }: { album: AlbumSummary; selected: boolean; onToggle: () => void }) {
+  return (
+    <Pressable
+      onPress={onToggle}
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: selected }}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+    >
+      <View style={[styles.checkbox, selected && styles.checkboxOn]}>
+        {selected && <Text style={styles.checkmark}>✓</Text>}
+      </View>
+      <Text style={styles.rowTitle} numberOfLines={1}>
+        {album.title}
+      </Text>
+      <Text style={styles.rowCount}>{album.assetCount}</Text>
+    </Pressable>
+  );
+}
+
+function Notice({ text, action, onPress }: { text: string; action: string; onPress: () => void }) {
+  return (
+    <View style={styles.notice}>
+      <Text style={styles.noticeText}>{text}</Text>
+      <Pressable onPress={onPress} style={styles.primaryButton}>
+        <Text style={styles.primaryButtonText}>{action}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function Banner({ text, action, onPress }: { text: string; action?: string; onPress?: () => void }) {
+  return (
+    <View style={styles.banner}>
+      <Text style={styles.bannerText}>{text}</Text>
+      {action && onPress && (
+        <Pressable onPress={onPress}>
+          <Text style={styles.bannerAction}>{action}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: { flex: 1 },
+  listContent: { paddingBottom: 40 },
+  header: { gap: 8, paddingHorizontal: 20, paddingBottom: 8 },
+  summary: { fontSize: 15, color: colors.muted },
+  error: { color: colors.danger },
+  empty: { textAlign: 'center', color: colors.muted, marginTop: 40 },
+  sectionTitle: {
+    backgroundColor: colors.background,
+    paddingHorizontal: 20,
+    paddingTop: 16,
+    paddingBottom: 6,
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.muted,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  rowPressed: { backgroundColor: colors.pressed },
+  checkbox: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkboxOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  checkmark: { color: '#fff', fontWeight: '700' },
+  rowTitle: { flex: 1, fontSize: 16 },
+  rowCount: { color: colors.muted, fontVariant: ['tabular-nums'] },
+  notice: { flex: 1, justifyContent: 'center', padding: 24, gap: 16 },
+  noticeText: { fontSize: 16, lineHeight: 24 },
+  primaryButton: { backgroundColor: colors.primary, paddingVertical: 12, borderRadius: 8, alignItems: 'center' },
+  primaryButtonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  banner: { backgroundColor: colors.warningBg, borderRadius: 8, padding: 12, gap: 6 },
+  bannerText: { lineHeight: 20 },
+  bannerAction: { color: colors.primary, fontWeight: '600' },
+});
