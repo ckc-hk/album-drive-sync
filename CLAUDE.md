@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - 點子：一個備份iPhone photo到google drive的應用，重點是可選擇目標相簿，然後同步時也會按相簿開文件夾儲放。不需要自動備份，我手動按開始才會備份一次，最後能在背景也繼續
 - 完成條件：在 iPhone 上登入 Google、勾選相簿（選擇會被記住，下次打開還在）、按開始後，照片上傳到 Drive 中與相簿同名的資料夾；App 切到背景仍繼續上傳；再跑一次時已備份過的照片不重複上傳
-- Bundle ID：`com.ckc.albumdrivesync`
+- Bundle ID：`app.json` 寫 `com.ckc.albumdrivesync`；**裝到 iPhone 後實際是 `com.ckc.albumdrivesync.GH37Z2693H`**（見下方「Bundle ID」）
 
 iPhone App，使用 **Expo（React Native）+ TypeScript**。開發機是 Windows，沒有 Mac、沒有付費 Apple 開發者帳號。
 
@@ -37,7 +37,7 @@ iPhone App，使用 **Expo（React Native）+ TypeScript**。開發機是 Window
 
 1. **純介面**：可以用 iPhone 上的 Expo Go 掃 QR code 預覽。
 2. **凡是牽涉相簿、相機、其他原生權限的功能，一律在 dev build 上測**：Expo Go 無法套用本專案 `app.json` 的權限設定（`Info.plist` 只有重新編譯才會生效，見 Expo Permissions 指南），讀相簿的行為也和正式 App 不同。
-   - 跑 workflow 選 `dev` → SideStore 安裝一次 → `npx expo start` → App 連回 Metro 即時更新。
+   - 跑 workflow 選 `dev` → `gh release download <tag> --dir dist` → 使用者用 Sideloadly 安裝一次 → `npx expo start` → App 連回 Metro 即時更新。
    - 只有新增或升級原生套件、修改 `app.json` 的 plugins／權限時，才需要重跑 CI。
 3. 要給自己日常用、或離線使用時，跑 `release`。
 
@@ -46,6 +46,14 @@ iPhone App，使用 **Expo（React Native）+ TypeScript**。開發機是 Window
 - `npx expo config --type introspect --json`，確認 `ios.infoPlist` 有預期的權限 key、`ios.bundleIdentifier` 正確
 
 CI 一次要花 10 分鐘以上，不要拿它當編譯器試錯。
+
+## Bundle ID
+
+- Sideloadly 用免費 Apple ID 簽名時，會在 bundle ID 後面加上 Apple Team ID：`app.json` 的 `com.ckc.albumdrivesync` 裝到 iPhone 後變成 **`com.ckc.albumdrivesync.GH37Z2693H`**（2026-12-04 實測）。
+- **所有要綁 bundle ID 的外部設定都填實際值 `com.ckc.albumdrivesync.GH37Z2693H`**：Google Cloud 的 iOS OAuth client、Firebase、Sign in with Apple、推播等。Team ID 欄位填 `GH37Z2693H`。
+- `app.json` 的 `ios.bundleIdentifier` **維持 `com.ckc.albumdrivesync`**，不要改成實際值（Sideloadly 會再加一次 Team ID）。
+- 程式碼需要 bundle ID 時，執行期用 `expo-application` 的 `Application.applicationId` 讀，不要寫死。
+- 不確定時：App 的驗證畫面（初版 `App.tsx`）會印 `[bundle-check] applicationId=…` 到 Metro 記錄，從 `npx expo start` 的終端機讀。換了簽名用的 Apple ID，Team ID 也會變。
 
 ## 相簿存取
 
