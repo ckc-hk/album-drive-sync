@@ -19,10 +19,10 @@ async function getSelectionStore() {
   return createSqliteSelectionStore(await getDatabase());
 }
 
-/** 相簿清單畫面的狀態：權限、相簿、勾選（勾選會立即存進 SQLite）。 */
 /** 相簿變動通知停止多久後才重新整理 */
 const LIBRARY_CHANGE_DEBOUNCE_MS = 3000;
 
+/** 相簿清單畫面的狀態：權限、相簿、勾選（勾選會立即存進 SQLite）。 */
 export function useAlbumSelection() {
   const [permission, requestPermission, refreshPermission] = usePermissions();
   const access = describePhotoAccess(permission);
@@ -32,6 +32,8 @@ export function useAlbumSelection() {
   const [loadedAlbums, setLoadedAlbums] = useState<readonly AlbumSummary[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [stored, setStored] = useState<readonly SelectedAlbum[]>([]);
+  // 開 App 時讀到的勾選：這些相簿固定排在最前面，這次使用期間不再變動
+  const [pinnedIds, setPinnedIds] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const storedRef = useRef(stored);
   useEffect(() => {
@@ -47,7 +49,10 @@ export function useAlbumSelection() {
   useEffect(() => {
     getSelectionStore()
       .then((store) => store.load())
-      .then(setStored)
+      .then((loaded) => {
+        setStored(loaded);
+        setPinnedIds(new Set(loaded.map((album) => album.id)));
+      })
       .catch((err: unknown) => {
         console.error('[albums] load selection failed', err);
         setError('讀取已勾選的相簿失敗');
@@ -154,7 +159,10 @@ export function useAlbumSelection() {
     }
   }, []);
 
-  const sections = useMemo(() => buildAlbumSections(albums, selectedIds), [albums, selectedIds]);
+  const sections = useMemo(
+    () => buildAlbumSections(albums, selectedIds, pinnedIds),
+    [albums, selectedIds, pinnedIds],
+  );
   const reconciled = useMemo(() => reconcileSelection(selectedIds, albums), [selectedIds, albums]);
   const duplicateTitles = useMemo(() => findDuplicateTitles(reconciled.present), [reconciled]);
   const missingAlbums = useMemo(

@@ -13,6 +13,8 @@ export type AlbumSummary = {
 };
 
 export type AlbumSections = {
+  /** 開 App 時已勾選的相簿，固定在最前面（這次使用期間不因勾選／取消而移動） */
+  readonly pinned: readonly AlbumSummary[];
   readonly user: readonly AlbumSummary[];
   readonly smart: readonly AlbumSummary[];
   /** 以年月命名的使用者相簿（例如 2024-05），新的在前 */
@@ -25,10 +27,14 @@ function byTitle(a: AlbumSummary, b: AlbumSummary): number {
   return a.title.localeCompare(b.title, TITLE_LOCALE) || a.id.localeCompare(b.id);
 }
 
-/** 分成使用者相簿／系統相簿／年月相簿並排序；隱藏空相簿，但已勾選的保留。 */
+/**
+ * 分成已勾選（置頂）／使用者相簿／系統相簿／年月相簿並排序；隱藏空相簿，但已勾選的保留。
+ * pinnedIds 是開 App 時讀到的勾選，之後勾選或取消都不改變它，清單才不會突然跳動。
+ */
 export function buildAlbumSections(
   albums: readonly AlbumSummary[],
   selectedIds: ReadonlySet<string>,
+  pinnedIds: ReadonlySet<string> = new Set(),
 ): AlbumSections {
   const visible = albums.filter((album) => album.assetCount > 0 || selectedIds.has(album.id));
   const sorted = [...visible].sort(byTitle);
@@ -41,10 +47,19 @@ export function buildAlbumSections(
     .map((entry) => entry.album);
   const datedIds = new Set(dated.map((album) => album.id));
 
-  return {
+  const groups = {
     user: user.filter((album) => !datedIds.has(album.id)),
-    smart: sorted.filter((album) => album.kind === 'smart'),
     dated,
+    smart: sorted.filter((album) => album.kind === 'smart'),
+  };
+  const isPinned = (album: AlbumSummary) => pinnedIds.has(album.id);
+  const unpinned = (list: readonly AlbumSummary[]) => list.filter((album) => !isPinned(album));
+
+  return {
+    pinned: [...groups.user, ...groups.dated, ...groups.smart].filter(isPinned),
+    user: unpinned(groups.user),
+    smart: unpinned(groups.smart),
+    dated: unpinned(groups.dated),
   };
 }
 

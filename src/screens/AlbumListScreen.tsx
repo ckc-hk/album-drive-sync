@@ -47,6 +47,7 @@ export function AlbumListScreen({ state, locked }: { state: AlbumSelectionState;
 
   const datedSelected = state.sections.dated.filter((album) => state.selectedIds.has(album.id)).length;
   const sections: AlbumSection[] = [
+    { key: 'pinned', title: '上次勾選的相簿', data: state.sections.pinned },
     { key: 'user', title: '我的相簿', data: state.sections.user },
     { key: 'smart', title: '系統相簿', data: state.sections.smart },
     {

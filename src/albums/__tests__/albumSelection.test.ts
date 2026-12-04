@@ -14,6 +14,41 @@ const album = (id: string, title: string, assetCount: number, kind: AlbumSummary
 });
 
 describe('buildAlbumSections', () => {
+  it('開 App 時已勾選的相簿（pinnedIds）放在最前面的「已勾選」組，並從原本的組移除', () => {
+    const albums = [
+      album('1', 'Family', 2),
+      album('2', 'Travel', 5),
+      album('d1', '2024-05', 3),
+      album('d2', '2023-01', 3),
+      album('s1', 'Favorites', 3, 'smart'),
+    ];
+
+    const sections = buildAlbumSections(albums, new Set(['2']), new Set(['2', 'd2', 's1', 'd1']));
+
+    expect(sections.pinned.map((a) => a.id)).toEqual(['2', 'd1', 'd2', 's1']);
+    expect(sections.user.map((a) => a.id)).toEqual(['1']);
+    expect(sections.dated).toEqual([]);
+    expect(sections.smart).toEqual([]);
+  });
+
+  it('置頂的相簿取消勾選後仍留在原位，不會突然跳走', () => {
+    const albums = [album('1', 'Family', 2), album('2', 'Travel', 5)];
+
+    const sections = buildAlbumSections(albums, new Set(), new Set(['2']));
+
+    expect(sections.pinned.map((a) => a.id)).toEqual(['2']);
+    expect(sections.user.map((a) => a.id)).toEqual(['1']);
+  });
+
+  it('新勾選的相簿留在原本的組，不移到最前面', () => {
+    const albums = [album('1', 'Family', 2), album('2', 'Travel', 5)];
+
+    const sections = buildAlbumSections(albums, new Set(['1']), new Set());
+
+    expect(sections.pinned).toEqual([]);
+    expect(sections.user.map((a) => a.id)).toEqual(['1', '2']);
+  });
+
   it('把使用者相簿與智慧相簿分開，各自依名稱排序', () => {
     const albums = [
       album('3', 'Travel', 5),
