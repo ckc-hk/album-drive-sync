@@ -55,7 +55,8 @@ export function useBackup() {
       );
       console.log(
         `[backup] run ${runId} ${summary.cancelled ? 'cancelled' : 'completed'}: ` +
-          `uploaded=${summary.uploaded} already=${summary.alreadyBackedUp} failed=${summary.failed.length}` +
+          `uploaded=${summary.uploaded} already=${summary.alreadyBackedUp} failed=${summary.failed.length} ` +
+          `skippedVideos=${summary.skippedVideos}` +
           (summary.stoppedReason ? ` stopped=${summary.stoppedReason}` : ''),
       );
       summary.failed.slice(0, 10).forEach((f) => console.log(`[backup] failed ${f.albumTitle} ${f.assetId}: ${f.message}`));

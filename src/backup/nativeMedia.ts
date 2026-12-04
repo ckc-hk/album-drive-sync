@@ -90,4 +90,8 @@ async function prepare(assetId: string): Promise<PreparedAsset> {
   };
 }
 
-export const nativeMedia: BackupDeps['media'] = { listImageAssetIds, prepare };
+async function countAssets(albumId: string): Promise<number> {
+  return new Album(albumId).getAssetCount();
+}
+
+export const nativeMedia: BackupDeps['media'] = { listImageAssetIds, countAssets, prepare };

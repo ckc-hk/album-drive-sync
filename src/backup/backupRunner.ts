@@ -28,6 +28,8 @@ export type BackupDeps = {
   readonly photos: Pick<PhotosClient, 'createAlbum' | 'getAlbum' | 'listAlbums' | 'batchCreate'>;
   readonly media: {
     listImageAssetIds(albumId: string): Promise<readonly string[]>;
+    /** 相簿裡全部項目數（含影片），用來算出沒備份的影片數 */
+    countAssets(albumId: string): Promise<number>;
     prepare(assetId: string): Promise<PreparedAsset>;
   };
   readonly uploader: {
@@ -65,6 +67,8 @@ export type BackupSummary = {
   readonly alreadyBackedUp: number;
   readonly failed: readonly BackupFailure[];
   readonly cancelled: boolean;
+  /** 相簿裡沒備份的影片數（第一版只備份照片） */
+  readonly skippedVideos: number;
   /** 非 null：備份被迫提前結束（例如超過 Google 每日配額） */
   readonly stoppedReason: string | null;
 };
@@ -88,6 +92,7 @@ type RunContext = {
   appAlbums: { id: string; title: string }[] | null;
   uploaded: number;
   alreadyBackedUp: number;
+  skippedVideos: number;
   readonly failed: BackupFailure[];
   stoppedReason: string | null;
 };
@@ -162,6 +167,11 @@ async function backUpAlbum(album: AlbumToBackUp, albumIndex: number, albumCount:
   const { deps } = ctx;
   const photosAlbumId = await resolvePhotosAlbum(album, ctx);
   const allIds = await deps.media.listImageAssetIds(album.id);
+  const total = await deps.media.countAssets(album.id).catch((error: unknown) => {
+    console.warn('[backup] countAssets failed', album.title, error);
+    return allIds.length;
+  });
+  ctx.skippedVideos += Math.max(0, total - allIds.length);
   const pending = pendingAssetIds(allIds, await deps.records.uploadedAssetIds(album.id));
   ctx.alreadyBackedUp += allIds.length - pending.length;
 
@@ -240,6 +250,7 @@ export async function runBackup(
     appAlbums: null,
     uploaded: 0,
     alreadyBackedUp: 0,
+    skippedVideos: 0,
     failed: [],
     stoppedReason: null,
   };
@@ -264,6 +275,7 @@ export async function runBackup(
     alreadyBackedUp: ctx.alreadyBackedUp,
     failed: ctx.failed,
     cancelled: options.signal?.aborted ?? false,
+    skippedVideos: ctx.skippedVideos,
     stoppedReason: ctx.stoppedReason,
   };
 }

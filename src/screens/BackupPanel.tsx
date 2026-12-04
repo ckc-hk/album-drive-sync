@@ -54,6 +54,9 @@ export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess }: 
               上傳 {state.summary.uploaded} 張・先前已備份 {state.summary.alreadyBackedUp} 張
               {state.summary.failed.length > 0 ? `・失敗 ${state.summary.failed.length} 張` : ''}
             </Text>
+            {state.summary.skippedVideos > 0 && (
+              <Text style={styles.muted}>另有 {state.summary.skippedVideos} 部影片未備份（目前只備份照片）。</Text>
+            )}
             {state.summary.failed.slice(0, 3).map((f, index) => (
               <Text key={`${index}-${f.assetId ?? 'album'}`} style={styles.error} numberOfLines={2}>
                 {f.albumTitle}：{f.message}

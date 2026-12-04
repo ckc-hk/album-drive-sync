@@ -20,6 +20,9 @@ async function getSelectionStore() {
 }
 
 /** 相簿清單畫面的狀態：權限、相簿、勾選（勾選會立即存進 SQLite）。 */
+/** 相簿變動通知停止多久後才重新整理 */
+const LIBRARY_CHANGE_DEBOUNCE_MS = 3000;
+
 export function useAlbumSelection() {
   const [permission, requestPermission, refreshPermission] = usePermissions();
   const access = describePhotoAccess(permission);
@@ -97,14 +100,24 @@ export function useAlbumSelection() {
     };
   }, [canRead]);
 
-  // 相簿內容或「選取的照片」改變時重新整理
+  // 相簿內容或「選取的照片」改變時重新整理。
+  // iOS 會連續發出大量通知（備份讀檔觸發 iCloud 下載原圖、iCloud 同步），
+  // 等通知停下來一段時間才重新整理一次，避免每張照片都重算所有相簿。
   useEffect(() => {
     if (!canRead) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const subscription = addListener(() => {
-      refreshPermission();
-      fetchAlbums();
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        refreshPermission();
+        fetchAlbums();
+      }, LIBRARY_CHANGE_DEBOUNCE_MS);
     });
-    return () => subscription.remove();
+    return () => {
+      if (timer) clearTimeout(timer);
+      subscription.remove();
+    };
   }, [canRead, refreshPermission, fetchAlbums]);
 
   const toggle = useCallback(

@@ -6,6 +6,8 @@ type FakeAlbum = { id: string; title: string; items: string[] };
 /** 記憶體裡的假 Google 相簿 + 假 iPhone 相簿 + 假上傳 + 假本機紀錄。 */
 function createFakes(options: {
   albumAssets: Record<string, string[]>;
+  /** 相簿裡照片以外（影片）的數量 */
+  albumVideos?: Record<string, number>;
   failPrepare?: string[];
   failUpload?: string[];
   failCreate?: string[];
@@ -50,6 +52,9 @@ function createFakes(options: {
     media: {
       async listImageAssetIds(albumId) {
         return options.albumAssets[albumId] ?? [];
+      },
+      async countAssets(albumId) {
+        return (options.albumAssets[albumId]?.length ?? 0) + (options.albumVideos?.[albumId] ?? 0);
       },
       async prepare(assetId): Promise<PreparedAsset> {
         if (options.failPrepare?.includes(assetId)) throw new Error(`無法讀取 ${assetId}`);
@@ -105,6 +110,31 @@ describe('runBackup', () => {
       ['旅行', ['a1', 'a2', 'a3']],
       ['家人', ['b1']],
     ]);
+  });
+
+  it('回報相簿裡沒有備份的影片數（第一版只備份照片）', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'], B: ['b1'] }, albumVideos: { A: 2, B: 1 } });
+
+    const summary = await runBackup([albumA, albumB], fakes.deps);
+
+    expect(summary).toMatchObject({ uploaded: 2, skippedVideos: 3 });
+  });
+
+  it('讀不到相簿總數時不影響備份，影片數當 0', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      media: {
+        ...fakes.deps.media,
+        countAssets: async () => {
+          throw new Error('x');
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA], deps);
+
+    expect(summary).toMatchObject({ uploaded: 1, skippedVideos: 0, failed: [] });
   });
 
   it('再跑一次時不重複上傳，也不重建相簿', async () => {
