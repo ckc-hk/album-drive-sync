@@ -15,6 +15,7 @@
 | `src/auth/` | Google 登入（`@react-native-google-signin/google-signin`，scope `photoslibrary.appendonly`＋`photoslibrary.readonly.appcreateddata`） |
 | `src/photos/` | Google Photos Library API 用戶端（建相簿、查回 App 建的相簿、`batchCreate`、429／5xx 重試） |
 | `src/backup/` | 備份流程：`backupRunner`（依賴注入、可測）、`nativeMedia`（照片複製到暫存）、`nativeUploader`（背景上傳換 upload token） |
+| `src/quota/` | 每日 API 請求數估算：本機記錄每次請求（SQLite `api_usage`，以太平洋時間日期分天），顯示已用與約可再傳張數 |
 | `src/db/` | SQLite 連線與 migration（`PRAGMA user_version`） |
 
 **去重的依據是本機 SQLite**：Google 相簿沒有地方存 App 自己的標記。`photos_albums` 記 iPhone 相簿 → Google 相簿，`backed_up_assets` 記已放進相簿的照片。紀錄遺失（重裝 App）時會重傳，但 Google 相簿對相同檔案內容只留一份；相簿則會找回 App 先前建立的唯一同名相簿。Google 相簿被使用者刪掉時會重建並重傳該相簿。

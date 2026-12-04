@@ -73,6 +73,16 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 5,
+    // 每天（太平洋時間日期）本機送出的 Google 相簿 API 請求數，用來估算剩餘配額
+    sql: `
+      CREATE TABLE IF NOT EXISTS api_usage (
+        day TEXT PRIMARY KEY NOT NULL,
+        requests INTEGER NOT NULL
+      );
+    `,
+  },
 ];
 
 export function pendingMigrations(currentVersion: number, migrations: readonly Migration[]): readonly Migration[] {

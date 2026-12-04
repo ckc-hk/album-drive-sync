@@ -171,6 +171,20 @@ describe('createPhotosClient', () => {
     expect(fake.calls).toHaveLength(1);
   });
 
+  it('每送出一次請求（含重試）就通知一次，供估算每日用量', async () => {
+    const fake = fakeFetch([jsonResponse(503, {}), jsonResponse(200, { id: 'p1', title: 'A' })]);
+    const onRequest = jest.fn();
+    const photos = createPhotosClient(async () => 'token-1', {
+      fetch: fake.fetchImpl,
+      sleep: async () => undefined,
+      onRequest,
+    });
+
+    await photos.createAlbum('A');
+
+    expect(onRequest).toHaveBeenCalledTimes(2);
+  });
+
   it('4xx（429 以外）不重試', async () => {
     const { photos, sleeps } = client([jsonResponse(403, { error: { message: 'scope' } })]);
     await expect(photos.createAlbum('A')).rejects.toBeInstanceOf(PhotosApiError);

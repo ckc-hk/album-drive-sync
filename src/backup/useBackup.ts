@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getAccessToken } from '../auth/googleAuth';
 import { getDatabase } from '../db/database';
@@ -13,7 +13,7 @@ import { nativeUploader } from './nativeUploader';
  * 一批同時交給 iOS 背景上傳的張數。越大，App 切到背景後能繼續傳的越多，
  * 但暫存空間也越大（每張照片先複製一份）。也要在 access token 的一小時效期內傳完。
  */
-const UPLOAD_BATCH_SIZE = 25;
+export const UPLOAD_BATCH_SIZE = 25;
 
 export type BackupState =
   | { readonly kind: 'idle' }
@@ -21,9 +21,14 @@ export type BackupState =
   | { readonly kind: 'finished'; readonly summary: BackupSummary }
   | { readonly kind: 'error'; readonly message: string };
 
-export function useBackup() {
+/** onApiRequest：每送出一次 Google 相簿 API 請求（含照片上傳）呼叫一次，用來估算每日用量 */
+export function useBackup(onApiRequest: () => void) {
   const [state, setState] = useState<BackupState>({ kind: 'idle' });
   const controllerRef = useRef<AbortController | null>(null);
+  const onApiRequestRef = useRef(onApiRequest);
+  useEffect(() => {
+    onApiRequestRef.current = onApiRequest;
+  }, [onApiRequest]);
 
   const start = useCallback(async (albums: readonly AlbumToBackUp[]) => {
     if (controllerRef.current) return; // 已在執行
@@ -46,9 +51,17 @@ export function useBackup() {
           now: Date.now,
           sleep,
           // 按停止時中斷 429 等待（不必等滿 30～60 秒）
-          photos: createPhotosClient(getAccessToken, { signal: controller.signal }),
+          photos: createPhotosClient(getAccessToken, {
+            signal: controller.signal,
+            onRequest: () => onApiRequestRef.current(),
+          }),
           media: nativeMedia,
-          uploader: nativeUploader,
+          uploader: {
+            upload: (prepared, accessToken) => {
+              onApiRequestRef.current();
+              return nativeUploader.upload(prepared, accessToken);
+            },
+          },
           records,
         },
         {

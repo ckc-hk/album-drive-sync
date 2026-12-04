@@ -2,7 +2,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { AlbumSummary } from '../albums/albumSelection';
 import type { BackupProgress } from '../backup/backupRunner';
-import type { useBackup } from '../backup/useBackup';
+import { UPLOAD_BATCH_SIZE, type useBackup } from '../backup/useBackup';
+import { DAILY_REQUEST_LIMIT, estimateRemainingPhotos } from '../quota/apiUsage';
 import { colors } from './theme';
 
 type Props = {
@@ -11,6 +12,8 @@ type Props = {
   signedIn: boolean;
   /** 已授權 Google 相簿 */
   photosAccess: boolean;
+  /** 今天（太平洋時間）本機送出的 API 請求數 */
+  usedToday: number;
 };
 
 function progressText(progress: BackupProgress | null): string {
@@ -21,8 +24,17 @@ function progressText(progress: BackupProgress | null): string {
   return `${album}：${progress.albumDone}/${progress.albumPending}`;
 }
 
+/** 例：今天已用約 1,234 / 10,000 次請求・約可再傳 8,428 張 */
+function usageText(usedToday: number): string {
+  const remaining = estimateRemainingPhotos(usedToday, UPLOAD_BATCH_SIZE);
+  return (
+    `今天已用約 ${usedToday.toLocaleString()} / ${DAILY_REQUEST_LIMIT.toLocaleString()} 次 Google 相簿請求` +
+    `・約可再傳 ${remaining.toLocaleString()} 張（太平洋時間午夜重置）`
+  );
+}
+
 /** 畫面底部：開始備份、進度、取消、結果。 */
-export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess }: Props) {
+export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess, usedToday }: Props) {
   const { state } = backup;
 
   if (state.kind === 'running') {
@@ -36,6 +48,7 @@ export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess }: 
             已上傳 {p.uploaded} 張・先前已備份 {p.alreadyBackedUp} 張{p.failed > 0 ? `・失敗 ${p.failed} 張` : ''}
           </Text>
         )}
+        <Text style={styles.muted}>{usageText(usedToday)}</Text>
         <Text style={styles.muted}>可以切到其他 App；這一批會在背景繼續傳，回來 App 後才會放進 Google 相簿並接著下一批。</Text>
         {!state.cancelling && <Button label="停止" onPress={backup.cancel} kind="secondary" />}
       </View>
@@ -71,6 +84,7 @@ export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess }: 
             <Text style={styles.error}>{state.message}</Text>
           </>
         )}
+        <Text style={styles.muted}>{usageText(usedToday)}</Text>
         <Button label="完成" onPress={backup.reset} kind="secondary" />
       </View>
     );
@@ -86,6 +100,7 @@ export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess }: 
   return (
     <View style={styles.panel}>
       {disabledReason && <Text style={styles.muted}>{disabledReason}</Text>}
+      {signedIn && <Text style={styles.muted}>{usageText(usedToday)}</Text>}
       <Button
         label={`開始備份（${selectedAlbums.length} 個相簿）`}
         onPress={() => backup.start(selectedAlbums.map(({ id, title }) => ({ id, title })))}

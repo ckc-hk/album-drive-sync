@@ -55,6 +55,8 @@ export type PhotosClientOptions = {
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** 使用者按停止時中斷重試前的等待（以 AbortedError 結束） */
   readonly signal?: AbortSignal;
+  /** 每送出一次請求（含重試）呼叫一次，用來估算每日用量 */
+  readonly onRequest?: () => void;
 };
 
 function retryDelayMs(status: number, attempt: number, retryServerErrors: boolean): number | null {
@@ -81,6 +83,7 @@ export function createPhotosClient(getAccessToken: GetAccessToken, options: Phot
   async function send(url: string, init: RequestInit = {}, retryServerErrors = true): Promise<Response> {
     for (let attempt = 1; ; attempt += 1) {
       const token = await getAccessToken();
+      options.onRequest?.();
       const response = await fetchImpl(url, {
         ...init,
         headers: {
