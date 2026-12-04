@@ -18,7 +18,7 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     version: 2,
-    // 本機的備份紀錄只是快取，真正的依據是 Drive 檔案上的自訂屬性（每次備份前會核對）
+    // （Drive 時期）備份紀錄與執行歷史；backed_up_assets 在 version 3 重建
     sql: `
       CREATE TABLE IF NOT EXISTS backed_up_assets (
         album_id TEXT NOT NULL,
@@ -35,6 +35,27 @@ export const MIGRATIONS: readonly Migration[] = [
         uploaded INTEGER NOT NULL DEFAULT 0,
         failed INTEGER NOT NULL DEFAULT 0,
         message TEXT
+      );
+    `,
+  },
+  {
+    version: 3,
+    // 目的地從 Google Drive 改成 Google 相簿：Drive 時期的上傳紀錄作廢（改為以本機紀錄去重）。
+    // photos_albums：iPhone 相簿 → App 在 Google 相簿建立的相簿。
+    sql: `
+      DROP TABLE IF EXISTS backed_up_assets;
+      CREATE TABLE backed_up_assets (
+        album_id TEXT NOT NULL,
+        asset_id TEXT NOT NULL,
+        media_item_id TEXT NOT NULL,
+        uploaded_at INTEGER NOT NULL,
+        PRIMARY KEY (album_id, asset_id)
+      );
+      CREATE TABLE IF NOT EXISTS photos_albums (
+        album_id TEXT PRIMARY KEY NOT NULL,
+        photos_album_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        linked_at INTEGER NOT NULL
       );
     `,
   },

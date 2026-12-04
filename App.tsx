@@ -23,7 +23,12 @@ export default function App() {
         <AlbumListScreen state={albums} locked={running} />
       </View>
       {(albums.access === 'full' || albums.access === 'limited') && (
-        <BackupPanel backup={backup} selectedAlbums={albums.selectedAlbums} signedIn={account.user !== null} />
+        <BackupPanel
+          backup={backup}
+          selectedAlbums={albums.selectedAlbums}
+          signedIn={account.user !== null}
+          photosAccess={!account.needsPhotosAccess}
+        />
       )}
       <StatusBar style="auto" />
     </View>

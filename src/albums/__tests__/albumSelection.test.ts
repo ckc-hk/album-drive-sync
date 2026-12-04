@@ -102,7 +102,7 @@ describe('reconcileSelection', () => {
 });
 
 describe('findDuplicateTitles', () => {
-  it('找出名稱重複的相簿名稱（Drive 資料夾會撞名）', () => {
+  it('找出名稱重複的相簿名稱（Google 相簿會出現同名相簿）', () => {
     const duplicates = findDuplicateTitles([album('1', '旅行', 1), album('2', '旅行', 2), album('3', '家人', 1)]);
 
     expect([...duplicates]).toEqual(['旅行']);

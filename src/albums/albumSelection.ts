@@ -76,7 +76,7 @@ export function reconcileSelection(
   };
 }
 
-/** 名稱重複的相簿（去掉前後空白後比較）；它們在 Drive 上會對到同一個資料夾名稱。 */
+/** 名稱重複的相簿（去掉前後空白後比較）；它們在 Google 相簿會變成兩本同名相簿。 */
 export function findDuplicateTitles(albums: readonly AlbumSummary[]): ReadonlySet<string> {
   const counts = new Map<string, number>();
   for (const album of albums) {

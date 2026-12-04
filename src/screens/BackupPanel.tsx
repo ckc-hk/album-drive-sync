@@ -9,6 +9,8 @@ type Props = {
   backup: ReturnType<typeof useBackup>;
   selectedAlbums: readonly AlbumSummary[];
   signedIn: boolean;
+  /** 已授權 Google 相簿 */
+  photosAccess: boolean;
 };
 
 function progressText(progress: BackupProgress | null): string {
@@ -19,7 +21,7 @@ function progressText(progress: BackupProgress | null): string {
 }
 
 /** 畫面底部：開始備份、進度、取消、結果。 */
-export function BackupPanel({ backup, selectedAlbums, signedIn }: Props) {
+export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess }: Props) {
   const { state } = backup;
 
   if (state.kind === 'running') {
@@ -33,7 +35,7 @@ export function BackupPanel({ backup, selectedAlbums, signedIn }: Props) {
             已上傳 {p.uploaded} 張・先前已備份 {p.alreadyBackedUp} 張{p.failed > 0 ? `・失敗 ${p.failed} 張` : ''}
           </Text>
         )}
-        <Text style={styles.muted}>可以切到其他 App；這一批會在背景繼續傳，回來後接著下一批。</Text>
+        <Text style={styles.muted}>可以切到其他 App；這一批會在背景繼續傳，回來 App 後才會放進 Google 相簿並接著下一批。</Text>
         {!state.cancelling && <Button label="停止" onPress={backup.cancel} kind="secondary" />}
       </View>
     );
@@ -44,7 +46,10 @@ export function BackupPanel({ backup, selectedAlbums, signedIn }: Props) {
       <View style={styles.panel}>
         {state.kind === 'finished' ? (
           <>
-            <Text style={styles.title}>{state.summary.cancelled ? '已停止' : '備份完成'}</Text>
+            <Text style={styles.title}>
+              {state.summary.stoppedReason ? '暫停備份' : state.summary.cancelled ? '已停止' : '備份完成'}
+            </Text>
+            {state.summary.stoppedReason && <Text style={styles.error}>{state.summary.stoppedReason}</Text>}
             <Text>
               上傳 {state.summary.uploaded} 張・先前已備份 {state.summary.alreadyBackedUp} 張
               {state.summary.failed.length > 0 ? `・失敗 ${state.summary.failed.length} 張` : ''}
@@ -67,7 +72,13 @@ export function BackupPanel({ backup, selectedAlbums, signedIn }: Props) {
     );
   }
 
-  const disabledReason = !signedIn ? '請先登入 Google' : selectedAlbums.length === 0 ? '請先勾選相簿' : null;
+  const disabledReason = !signedIn
+    ? '請先登入 Google'
+    : !photosAccess
+      ? '請先授權 Google 相簿'
+      : selectedAlbums.length === 0
+        ? '請先勾選相簿'
+        : null;
   return (
     <View style={styles.panel}>
       {disabledReason && <Text style={styles.muted}>{disabledReason}</Text>}

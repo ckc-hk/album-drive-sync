@@ -1,7 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Album, Asset, AssetField, MediaType, Query } from 'expo-media-library';
 
-import { creationTimeToIso, driveFileName, isStaleTempFile, mimeTypeForFile } from './backupPlan';
+import { isStaleTempFile, mimeTypeForFile, uploadFileName } from './backupPlan';
 import type { BackupDeps, PreparedAsset } from './backupRunner';
 
 // 上傳前把照片複製到 App 自己的暫存資料夾：iOS 背景上傳由系統程序代為讀檔，
@@ -53,13 +53,13 @@ async function listImageAssetIds(albumId: string): Promise<readonly string[]> {
 
 async function prepare(assetId: string): Promise<PreparedAsset> {
   const asset = new Asset(assetId);
-  const [originalName, sourceUri, creationTime] = await Promise.all([
+  // 拍攝時間由 Google 相簿從檔案的 EXIF 讀取，不需另外傳
+  const [originalName, sourceUri] = await Promise.all([
     asset.getFilename().catch(() => null),
     asset.getUri(), // 目前在「照片」看到的版本（編輯過的會套用編輯）
-    asset.getCreationTime().catch(() => null),
   ]);
 
-  const name = driveFileName(originalName, sourceUri);
+  const name = uploadFileName(originalName, sourceUri);
   const extension = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
   const temp = new File(uploadDirectory(), `${uniqueSuffix()}${extension}`);
   try {
@@ -70,8 +70,7 @@ async function prepare(assetId: string): Promise<PreparedAsset> {
     throw new Error(`複製照片失敗（${name}，來源 ${scheme}://）：${error instanceof Error ? error.message : String(error)}`);
   }
 
-  const size = temp.size;
-  if (!size) {
+  if (!temp.size) {
     temp.delete();
     throw new Error(`讀不到照片檔案內容（${name}）`);
   }
@@ -81,8 +80,6 @@ async function prepare(assetId: string): Promise<PreparedAsset> {
     localUri: temp.uri,
     name,
     mimeType: mimeTypeForFile(name),
-    size,
-    createdTime: creationTimeToIso(creationTime),
     cleanup: () => {
       try {
         if (temp.exists) temp.delete();

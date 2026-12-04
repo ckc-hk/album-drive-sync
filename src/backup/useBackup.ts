@@ -1,9 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
 
 import { getAccessToken } from '../auth/googleAuth';
-import { DRIVE_ROOT_FOLDER_NAME } from '../config';
 import { getDatabase } from '../db/database';
-import { createDriveClient } from '../drive/driveClient';
+import { createPhotosClient } from '../photos/photosClient';
 import { createSqliteBackupRecords } from './backupRecords';
 import { type AlbumToBackUp, type BackupProgress, type BackupSummary, runBackup } from './backupRunner';
 import { clearStaleUploadFiles, nativeMedia } from './nativeMedia';
@@ -11,7 +10,7 @@ import { nativeUploader } from './nativeUploader';
 
 /**
  * 一批同時交給 iOS 背景上傳的張數。越大，App 切到背景後能繼續傳的越多，
- * 但暫存空間也越大（每張照片先複製一份）。
+ * 但暫存空間也越大（每張照片先複製一份）。也要在 access token 的一小時效期內傳完。
  */
 const UPLOAD_BATCH_SIZE = 25;
 
@@ -41,9 +40,9 @@ export function useBackup() {
       const summary = await runBackup(
         albums,
         {
-          rootFolderName: DRIVE_ROOT_FOLDER_NAME,
           batchSize: UPLOAD_BATCH_SIZE,
-          drive: createDriveClient(getAccessToken),
+          getAccessToken,
+          photos: createPhotosClient(getAccessToken),
           media: nativeMedia,
           uploader: nativeUploader,
           records,
@@ -56,7 +55,8 @@ export function useBackup() {
       );
       console.log(
         `[backup] run ${runId} ${summary.cancelled ? 'cancelled' : 'completed'}: ` +
-          `uploaded=${summary.uploaded} already=${summary.alreadyBackedUp} failed=${summary.failed.length}`,
+          `uploaded=${summary.uploaded} already=${summary.alreadyBackedUp} failed=${summary.failed.length}` +
+          (summary.stoppedReason ? ` stopped=${summary.stoppedReason}` : ''),
       );
       summary.failed.slice(0, 10).forEach((f) => console.log(`[backup] failed ${f.albumTitle} ${f.assetId}: ${f.message}`));
       setState({ kind: 'finished', summary });

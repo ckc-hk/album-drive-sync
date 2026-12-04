@@ -16,6 +16,16 @@ export function AccountBar({ account, disabled }: { account: GoogleAccount; disa
           <Text style={styles.action}>{user ? '登出' : '登入'}</Text>
         </Pressable>
       )}
+      {account.needsPhotosAccess && !busy && (
+        <View style={styles.notice}>
+          <Text style={styles.error}>這個帳號還沒授權存取 Google 相簿。</Text>
+          {!disabled && (
+            <Pressable onPress={account.grantPhotosAccess}>
+              <Text style={styles.action}>授權 Google 相簿</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
       {message && <Text style={styles.error}>{message}</Text>}
     </View>
   );
@@ -26,4 +36,5 @@ const styles = StyleSheet.create({
   text: { flex: 1, color: colors.muted },
   action: { color: colors.primary, fontWeight: '600', fontSize: 16 },
   error: { width: '100%', color: colors.danger },
+  notice: { width: '100%', gap: 4 },
 });

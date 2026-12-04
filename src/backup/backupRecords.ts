@@ -1,12 +1,15 @@
-// 本機備份紀錄（SQLite）。只是快取與歷史：去重的依據是 Drive 上的自訂屬性。
+// 本機備份紀錄（SQLite），也是去重的依據：Google 相簿沒有地方存 App 自己的標記。
+// 紀錄遺失（例如重裝 App）時會重傳，但 Google 相簿對相同檔案內容只會留一份。
 
 export type BackupRunStatus = 'running' | 'completed' | 'cancelled' | 'failed';
 
 export type BackupRecords = {
-  /** 用 Drive 核對結果整批取代某相簿的已備份紀錄 */
-  replaceAlbum(albumId: string, uploaded: ReadonlyMap<string, string>): Promise<void>;
-  markUploaded(albumId: string, assetId: string, driveFileId: string): Promise<void>;
-  countByAlbum(): Promise<ReadonlyMap<string, number>>;
+  /** iPhone 相簿 id → Google 相簿 id */
+  allAlbumLinks(): Promise<ReadonlyMap<string, string>>;
+  /** 記下對應；Google 相簿換了（舊的被刪除）時一併清掉該相簿的上傳紀錄 */
+  saveAlbumLink(albumId: string, photosAlbumId: string, title: string): Promise<void>;
+  uploadedAssetIds(albumId: string): Promise<ReadonlySet<string>>;
+  markUploaded(albumId: string, assetId: string, mediaItemId: string): Promise<void>;
   startRun(): Promise<number>;
   finishRun(
     runId: number,
@@ -16,44 +19,55 @@ export type BackupRecords = {
 
 /** 用到的最小資料庫介面（expo-sqlite 的 SQLiteDatabase 符合）。 */
 export type RecordsDb = {
-  getAllAsync<T>(sql: string): Promise<T[]>;
+  getAllAsync<T>(sql: string, ...params: (string | number | null)[]): Promise<T[]>;
   runAsync(sql: string, ...params: (string | number | null)[]): Promise<{ lastInsertRowId: number }>;
   withTransactionAsync(task: () => Promise<void>): Promise<void>;
 };
 
 export function createSqliteBackupRecords(db: RecordsDb): BackupRecords {
   return {
-    async replaceAlbum(albumId, uploaded) {
-      const now = Date.now();
+    async allAlbumLinks() {
+      const rows = await db.getAllAsync<{ album_id: string; photos_album_id: string }>(
+        'SELECT album_id, photos_album_id FROM photos_albums',
+      );
+      return new Map(rows.map((row) => [row.album_id, row.photos_album_id]));
+    },
+
+    async saveAlbumLink(albumId, photosAlbumId, title) {
       await db.withTransactionAsync(async () => {
-        await db.runAsync('DELETE FROM backed_up_assets WHERE album_id = ?', albumId);
-        for (const [assetId, fileId] of uploaded) {
-          await db.runAsync(
-            'INSERT INTO backed_up_assets (album_id, asset_id, drive_file_id, uploaded_at) VALUES (?, ?, ?, ?)',
-            albumId,
-            assetId,
-            fileId,
-            now,
-          );
-        }
+        await db.runAsync(
+          'DELETE FROM backed_up_assets WHERE album_id = ? AND EXISTS ' +
+            '(SELECT 1 FROM photos_albums WHERE album_id = ? AND photos_album_id <> ?)',
+          albumId,
+          albumId,
+          photosAlbumId,
+        );
+        await db.runAsync(
+          'INSERT OR REPLACE INTO photos_albums (album_id, photos_album_id, title, linked_at) VALUES (?, ?, ?, ?)',
+          albumId,
+          photosAlbumId,
+          title,
+          Date.now(),
+        );
       });
     },
 
-    async markUploaded(albumId, assetId, driveFileId) {
-      await db.runAsync(
-        'INSERT OR REPLACE INTO backed_up_assets (album_id, asset_id, drive_file_id, uploaded_at) VALUES (?, ?, ?, ?)',
+    async uploadedAssetIds(albumId) {
+      const rows = await db.getAllAsync<{ asset_id: string }>(
+        'SELECT asset_id FROM backed_up_assets WHERE album_id = ?',
         albumId,
-        assetId,
-        driveFileId,
-        Date.now(),
       );
+      return new Set(rows.map((row) => row.asset_id));
     },
 
-    async countByAlbum() {
-      const rows = await db.getAllAsync<{ album_id: string; n: number }>(
-        'SELECT album_id, COUNT(*) AS n FROM backed_up_assets GROUP BY album_id',
+    async markUploaded(albumId, assetId, mediaItemId) {
+      await db.runAsync(
+        'INSERT OR REPLACE INTO backed_up_assets (album_id, asset_id, media_item_id, uploaded_at) VALUES (?, ?, ?, ?)',
+        albumId,
+        assetId,
+        mediaItemId,
+        Date.now(),
       );
-      return new Map(rows.map((row) => [row.album_id, row.n]));
     },
 
     async startRun() {

@@ -6,7 +6,7 @@ import {
   statusCodes,
 } from '@react-native-google-signin/google-signin';
 
-import { DRIVE_SCOPE, GOOGLE_IOS_CLIENT_ID } from '../config';
+import { GOOGLE_IOS_CLIENT_ID, GOOGLE_SCOPES } from '../config';
 
 export type SignedInUser = {
   readonly email: string;
@@ -25,7 +25,7 @@ export function configureGoogleSignIn(): void {
   if (configured) return;
   GoogleSignin.configure({
     iosClientId: GOOGLE_IOS_CLIENT_ID,
-    scopes: [DRIVE_SCOPE],
+    scopes: [...GOOGLE_SCOPES],
   });
   configured = true;
 }
@@ -87,6 +87,20 @@ export async function getAccessToken(): Promise<string> {
   return accessToken;
 }
 
-export function hasDriveScope(user: SignedInUser): boolean {
-  return user.grantedScopes.includes(DRIVE_SCOPE);
+/** 之前用舊版（Drive）登入的帳號沒有 Google 相簿的授權，需要補授權。 */
+export function missingScopes(user: SignedInUser): readonly string[] {
+  return GOOGLE_SCOPES.filter((scope) => !user.grantedScopes.includes(scope));
+}
+
+/** 補要缺少的授權（會跳出 Google 同意畫面）；使用者取消時回傳 cancelled。 */
+export async function grantMissingScopes(user: SignedInUser): Promise<SignInResult> {
+  configureGoogleSignIn();
+  try {
+    const response = await GoogleSignin.addScopes({ scopes: [...missingScopes(user)] });
+    if (!response || isCancelledResponse(response)) return { kind: 'cancelled' };
+    return { kind: 'signedIn', user: toSignedInUser(response.data) };
+  } catch (error) {
+    console.error('[auth] addScopes failed', error);
+    return { kind: 'error', message: describeError(error) };
+  }
 }

@@ -8,10 +8,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 專案
 
-**相簿備份到 Google Drive**（建立於 2026-12-03，由 `/new-project` 產生）
+**相簿備份到 Google 相簿**（建立於 2026-12-03，由 `/new-project` 產生；2026-12-04 目的地從 Google Drive 改為 Google 相簿）
 
 - 點子：一個備份iPhone photo到google drive的應用，重點是可選擇目標相簿，然後同步時也會按相簿開文件夾儲放。不需要自動備份，我手動按開始才會備份一次，最後能在背景也繼續
-- 完成條件：在 iPhone 上登入 Google、勾選相簿（選擇會被記住，下次打開還在）、按開始後，照片上傳到 Drive 中與相簿同名的資料夾；App 切到背景仍繼續上傳；再跑一次時已備份過的照片不重複上傳
+- 完成條件：在 iPhone 上登入 Google、勾選相簿（選擇會被記住，下次打開還在）、按開始後，照片上傳到 **Google 相簿**中與 iPhone 相簿同名的相簿（App 自己建立；API 不允許加進使用者原有的相簿）；App 切到背景仍繼續上傳；再跑一次時已備份過的照片不重複上傳
 - Bundle ID：`app.json` 寫 `com.ckc.albumdrivesync`；**裝到 iPhone 後實際是 `com.ckc.albumdrivesync.GH37Z2693H`**（見下方「Bundle ID」）
 
 iPhone App，使用 **Expo（React Native）+ TypeScript**。開發機是 Windows，沒有 Mac、沒有付費 Apple 開發者帳號。

@@ -1,56 +1,28 @@
-// 備份規劃的純函式：資料夾命名、去重、分批、檔名與 MIME、Drive 自訂屬性。
+// 備份規劃的純函式：相簿命名與沿用、去重、分批、檔名與 MIME。
 
-/** Drive 檔案的自訂屬性 key（只有本 App 看得到），用來辨識「哪張照片已經上傳過」。 */
-export const APP_PROPERTY_ALBUM_ID = 'adsAlbumId';
-export const APP_PROPERTY_ASSET_ID = 'adsAssetId';
+const UNTITLED_ALBUM = '未命名相簿';
 
-/** Drive appProperties 的限制：每組 key + value（UTF-8）最多 124 bytes。 */
-const APP_PROPERTY_MAX_BYTES = 124;
+/** batchCreate 的 fileName 上限 */
+const MAX_FILE_NAME_LENGTH = 255;
 
-const UNTITLED_FOLDER = '未命名相簿';
-
-type AlbumRef = { readonly id: string; readonly title: string };
-
-/**
- * 決定「還沒有資料夾」的相簿在 Drive 上的新資料夾名稱。
- * 同名相簿依 id 排序，第一個用原名，之後加「 (2)」「 (3)」…；
- * reserved 是 Drive 上已被其他相簿資料夾使用的名稱，一律避開。
- * 已經有資料夾的相簿不要再算名稱，應以資料夾的自訂屬性找回原資料夾。
- */
-export function assignFolderNames(
-  albums: readonly AlbumRef[],
-  reserved: ReadonlySet<string> = new Set(),
-): ReadonlyMap<string, string> {
-  const baseName = (album: AlbumRef) => album.title.trim() || UNTITLED_FOLDER;
-  const sorted = [...albums].sort((a, b) => a.id.localeCompare(b.id));
-
-  // 先讓「原名就不重複」與「同名中的第一個」佔用原名
-  const used = new Set<string>(reserved);
-  const result = new Map<string, string>();
-  for (const album of sorted) {
-    const name = baseName(album);
-    if (!used.has(name)) {
-      used.add(name);
-      result.set(album.id, name);
-    }
-  }
-  // 其餘的往後編號
-  for (const album of sorted) {
-    if (result.has(album.id)) continue;
-    const name = baseName(album);
-    let n = 2;
-    while (used.has(`${name} (${n})`)) n += 1;
-    const numbered = `${name} (${n})`;
-    used.add(numbered);
-    result.set(album.id, numbered);
-  }
-  return result;
+/** Google 相簿上的相簿名稱：沿用 iPhone 相簿名稱（同名相簿在 Google 相簿也可以同名並存）。 */
+export function photosAlbumTitle(title: string): string {
+  return title.trim() || UNTITLED_ALBUM;
 }
 
-/** expo-media-library 的拍攝時間是「秒」；轉成 Drive createdTime 用的 ISO 8601。 */
-export function creationTimeToIso(seconds: number | null): string | undefined {
-  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return undefined;
-  return new Date(seconds * 1000).toISOString();
+type PhotosAlbumRef = { readonly id: string; readonly title: string };
+
+/**
+ * 本機對應紀錄不見時（例如重裝 App），找回 App 先前建立的同名相簿，避免在 Google 相簿多出一本。
+ * 只有「恰好一本同名、且沒對應到其他 iPhone 相簿」時才沿用；判斷不了就回傳 null（另建新相簿）。
+ */
+export function findReusableAlbum(
+  title: string,
+  appAlbums: readonly PhotosAlbumRef[],
+  usedAlbumIds: ReadonlySet<string>,
+): string | null {
+  const matches = appAlbums.filter((album) => album.title === title && !usedAlbumIds.has(album.id));
+  return matches.length === 1 ? matches[0].id : null;
 }
 
 /**
@@ -60,22 +32,6 @@ export function creationTimeToIso(seconds: number | null): string | undefined {
 export function isStaleTempFile(modificationTimeMs: number | null, nowMs: number, maxAgeMs: number): boolean {
   if (modificationTimeMs === null) return false;
   return nowMs - modificationTimeMs > maxAgeMs;
-}
-
-type DriveFileLike = {
-  readonly id: string;
-  readonly name?: string;
-  readonly appProperties: Readonly<Record<string, string>>;
-};
-
-/** Drive 資料夾裡已上傳的照片：照片 id → Drive 檔案 id。 */
-export function uploadedAssetsFromDrive(files: readonly DriveFileLike[]): ReadonlyMap<string, string> {
-  const uploaded = new Map<string, string>();
-  for (const file of files) {
-    const assetId = file.appProperties[APP_PROPERTY_ASSET_ID];
-    if (assetId) uploaded.set(assetId, file.id);
-  }
-  return uploaded;
 }
 
 export function pendingAssetIds(assetIds: readonly string[], backedUp: ReadonlySet<string>): readonly string[] {
@@ -106,16 +62,23 @@ function splitExtension(name: string): { base: string; ext: string } {
   return dot > 0 ? { base: name.slice(0, dot), ext: name.slice(dot + 1) } : { base: name, ext: '' };
 }
 
+function limitLength(name: string): string {
+  if (name.length <= MAX_FILE_NAME_LENGTH) return name;
+  const { base, ext } = splitExtension(name);
+  const suffix = ext ? `.${ext}` : '';
+  return base.slice(0, MAX_FILE_NAME_LENGTH - suffix.length) + suffix;
+}
+
 /**
- * Drive 上的檔名：沿用原始檔名，但副檔名跟著實際要上傳的檔案
+ * 上傳到 Google 相簿的檔名：沿用原始檔名，但副檔名跟著實際要上傳的檔案
  * （編輯過的照片，iOS 給的是套用編輯後的 JPEG）。
  */
-export function driveFileName(originalFilename: string | null, localUri: string): string {
+export function uploadFileName(originalFilename: string | null, localUri: string): string {
   const local = lastPathSegment(localUri);
-  if (!originalFilename) return local;
+  if (!originalFilename) return limitLength(local);
   const { base } = splitExtension(originalFilename);
   const { ext } = splitExtension(local);
-  return ext ? `${base}.${ext}` : originalFilename;
+  return limitLength(ext ? `${base}.${ext}` : originalFilename);
 }
 
 const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
@@ -137,18 +100,4 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 export function mimeTypeForFile(name: string): string {
   const { ext } = splitExtension(name);
   return MIME_BY_EXTENSION[ext.toLowerCase()] ?? 'application/octet-stream';
-}
-
-function utf8Length(text: string): number {
-  return new TextEncoder().encode(text).length;
-}
-
-export function buildAppProperties(albumId: string, assetId: string): Readonly<Record<string, string>> {
-  const properties = { [APP_PROPERTY_ALBUM_ID]: albumId, [APP_PROPERTY_ASSET_ID]: assetId };
-  for (const [key, value] of Object.entries(properties)) {
-    if (utf8Length(key) + utf8Length(value) > APP_PROPERTY_MAX_BYTES) {
-      throw new Error(`Drive 自訂屬性過長：${key}`);
-    }
-  }
-  return properties;
 }

@@ -1,21 +1,15 @@
-// 備份流程（不直接碰原生 API；相簿、上傳、Drive、紀錄都由外部注入，方便測試）。
+// 備份流程（不直接碰原生 API；相簿、上傳、Google 相簿、紀錄都由外部注入，方便測試）。
 //
-// 每個相簿：
-//   1. 用相簿 id（資料夾的自訂屬性）找回 Drive 資料夾，沒有才建立
-//   2. 列出 Drive 資料夾裡已上傳的照片（檔案上的自訂屬性），算出待上傳的
-//   3. 分批：前景逐張準備（複製到暫存、建立續傳 session），再把整批交給 iOS 背景上傳
-// App 切到背景時，已交出的那一批由系統繼續傳完；回到前景後接著下一批。
+// 每個 iPhone 相簿：
+//   1. 找回對應的 Google 相簿（本機對應紀錄 → App 先前建的唯一同名相簿 → 新建）
+//   2. 用本機紀錄算出還沒備份的照片
+//   3. 分批：前景逐張複製到暫存 → 整批交給 iOS 背景上傳換回 upload token
+//      → 回到前景後用 batchCreate 把這批放進 Google 相簿
+// App 切到背景時，已交出的那一批檔案由系統繼續傳完；回到前景後放進相簿並接著下一批。
 
-import {
-  APP_PROPERTY_ALBUM_ID,
-  assignFolderNames,
-  buildAppProperties,
-  chunk,
-  pendingAssetIds,
-  uploadedAssetsFromDrive,
-} from './backupPlan';
+import { BATCH_CREATE_MAX_ITEMS, type PhotosClient, isQuotaError } from '../photos/photosClient';
+import { chunk, findReusableAlbum, pendingAssetIds, photosAlbumTitle } from './backupPlan';
 import type { BackupRecords } from './backupRecords';
-import type { DriveClient, DriveFolder } from '../drive/driveClient';
 
 export type PreparedAsset = {
   readonly assetId: string;
@@ -23,32 +17,24 @@ export type PreparedAsset = {
   readonly localUri: string;
   readonly name: string;
   readonly mimeType: string;
-  readonly size: number;
-  readonly createdTime?: string;
   /** 刪掉暫存檔；上傳結束後一律呼叫 */
   readonly cleanup: () => void;
 };
 
 export type BackupDeps = {
-  readonly rootFolderName: string;
+  /** 一批同時交給 iOS 背景上傳的張數 */
   readonly batchSize: number;
-  readonly drive: Pick<
-    DriveClient,
-    | 'ensureFolder'
-    | 'listChildFolders'
-    | 'findFolderByAppProperty'
-    | 'createFolder'
-    | 'listFilesWithAppProperty'
-    | 'createResumableSession'
-  >;
+  readonly getAccessToken: () => Promise<string>;
+  readonly photos: Pick<PhotosClient, 'createAlbum' | 'getAlbum' | 'listAlbums' | 'batchCreate'>;
   readonly media: {
     listImageAssetIds(albumId: string): Promise<readonly string[]>;
     prepare(assetId: string): Promise<PreparedAsset>;
   };
   readonly uploader: {
-    upload(sessionUri: string, prepared: PreparedAsset, signal?: AbortSignal): Promise<{ fileId: string }>;
+    /** 上傳檔案內容，回傳 upload token（有效一天） */
+    upload(prepared: PreparedAsset, accessToken: string): Promise<{ uploadToken: string }>;
   };
-  readonly records: Pick<BackupRecords, 'replaceAlbum' | 'markUploaded'>;
+  readonly records: Pick<BackupRecords, 'allAlbumLinks' | 'saveAlbumLink' | 'uploadedAssetIds' | 'markUploaded'>;
 };
 
 export type AlbumToBackUp = { readonly id: string; readonly title: string };
@@ -79,6 +65,8 @@ export type BackupSummary = {
   readonly alreadyBackedUp: number;
   readonly failed: readonly BackupFailure[];
   readonly cancelled: boolean;
+  /** 非 null：備份被迫提前結束（例如超過 Google 每日配額） */
+  readonly stoppedReason: string | null;
 };
 
 export type RunOptions = {
@@ -86,134 +74,144 @@ export type RunOptions = {
   readonly onProgress?: (progress: BackupProgress) => void;
 };
 
+const QUOTA_STOP_REASON =
+  'Google 相簿暫時拒絕上傳（每日配額或頻率上限）。已完成的照片都保留了；稍後（若是每日上限則明天）再按開始會接著備份。';
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** 找回或建立每個相簿的資料夾。已存在的一律用相簿 id 找回，不看名稱。 */
-async function resolveAlbumFolders(
-  albums: readonly AlbumToBackUp[],
-  root: DriveFolder,
-  drive: BackupDeps['drive'],
-): Promise<ReadonlyMap<string, DriveFolder>> {
-  const folders = new Map<string, DriveFolder>();
-  const missing: AlbumToBackUp[] = [];
-  for (const album of albums) {
-    const found = await drive.findFolderByAppProperty(APP_PROPERTY_ALBUM_ID, album.id, root.id);
-    if (found) folders.set(album.id, found);
-    else missing.push(album);
-  }
-  if (missing.length === 0) return folders;
+type RunContext = {
+  readonly deps: BackupDeps;
+  readonly options: RunOptions;
+  readonly links: Map<string, string>;
+  appAlbums: { id: string; title: string }[] | null;
+  uploaded: number;
+  alreadyBackedUp: number;
+  readonly failed: BackupFailure[];
+  stoppedReason: string | null;
+};
 
-  const reserved = new Set((await drive.listChildFolders(root.id)).map((folder) => folder.name));
-  const names = assignFolderNames(missing, reserved);
-  for (const album of missing) {
-    const name = names.get(album.id)!;
-    folders.set(album.id, await drive.createFolder(name, root.id, { [APP_PROPERTY_ALBUM_ID]: album.id }));
+const shouldStop = (ctx: RunContext) => ctx.stoppedReason !== null || (ctx.options.signal?.aborted ?? false);
+
+/** 找回或建立 iPhone 相簿對應的 Google 相簿，回傳 Google 相簿 id。 */
+async function resolvePhotosAlbum(album: AlbumToBackUp, ctx: RunContext): Promise<string> {
+  const { photos, records } = ctx.deps;
+  const linked = ctx.links.get(album.id);
+  if (linked && (await photos.getAlbum(linked))) return linked;
+
+  const title = photosAlbumTitle(album.title);
+  ctx.appAlbums ??= await photos.listAlbums();
+  const used = new Set(ctx.links.values());
+  let photosAlbumId = findReusableAlbum(title, ctx.appAlbums, used);
+  if (!photosAlbumId) {
+    const created = await photos.createAlbum(title);
+    ctx.appAlbums.push({ id: created.id, title: created.title });
+    photosAlbumId = created.id;
   }
-  return folders;
+  await records.saveAlbumLink(album.id, photosAlbumId, title);
+  ctx.links.set(album.id, photosAlbumId);
+  return photosAlbumId;
 }
 
-type Counters = { uploaded: number; alreadyBackedUp: number; failed: BackupFailure[] };
-
-type PreparedUpload = { prepared: PreparedAsset; sessionUri: string };
-
-/**
- * 前景：逐張準備檔案並建立續傳 session；失敗的記下來，其餘回傳。
- * 使用者按停止時不再準備新的，已準備好的照樣回傳（讓它們傳完，不算失敗）。
- */
+/** 前景逐張複製到暫存；失敗的記下來。按停止時不再準備新的，已準備好的照樣回傳。 */
 async function prepareBatch(
   assetIds: readonly string[],
-  album: AlbumToBackUp,
-  folder: DriveFolder,
-  deps: BackupDeps,
+  ctx: RunContext,
   onFailure: (assetId: string, error: unknown) => void,
-  signal?: AbortSignal,
-): Promise<PreparedUpload[]> {
-  const ready: PreparedUpload[] = [];
+): Promise<PreparedAsset[]> {
+  const ready: PreparedAsset[] = [];
   for (const assetId of assetIds) {
-    if (signal?.aborted) break;
-    let prepared: PreparedAsset | null = null;
+    if (ctx.options.signal?.aborted) break;
     try {
-      prepared = await deps.media.prepare(assetId);
-      const sessionUri = await deps.drive.createResumableSession(
-        {
-          name: prepared.name,
-          parentId: folder.id,
-          mimeType: prepared.mimeType,
-          appProperties: buildAppProperties(album.id, assetId),
-          createdTime: prepared.createdTime,
-        },
-        prepared.size,
-      );
-      ready.push({ prepared, sessionUri });
+      ready.push(await ctx.deps.media.prepare(assetId));
     } catch (error) {
-      prepared?.cleanup();
       onFailure(assetId, error);
     }
   }
   return ready;
 }
 
-async function backUpAlbum(
-  album: AlbumToBackUp,
-  albumIndex: number,
-  albumCount: number,
-  folder: DriveFolder,
-  deps: BackupDeps,
-  counters: Counters,
-  options: RunOptions,
-): Promise<void> {
-  const allIds = await deps.media.listImageAssetIds(album.id);
-  const uploaded = uploadedAssetsFromDrive(
-    await deps.drive.listFilesWithAppProperty(folder.id, APP_PROPERTY_ALBUM_ID, album.id),
-  );
-  await deps.records.replaceAlbum(album.id, uploaded).catch((error: unknown) => {
-    console.warn('[backup] replaceAlbum failed', album.id, error);
-  });
+type Uploaded = { readonly prepared: PreparedAsset; readonly uploadToken: string };
 
-  const pending = pendingAssetIds(allIds, new Set(uploaded.keys()));
-  counters.alreadyBackedUp += allIds.length - pending.length;
+/** 整批同時交給系統背景上傳（不傳取消訊號：交出的這一批讓它傳完），回傳成功的。 */
+async function uploadBatch(
+  ready: readonly PreparedAsset[],
+  ctx: RunContext,
+  onFailure: (assetId: string, error: unknown) => void,
+): Promise<Uploaded[]> {
+  let results: PromiseSettledResult<{ uploadToken: string }>[];
+  try {
+    const accessToken = await ctx.deps.getAccessToken();
+    results = await Promise.allSettled(ready.map((prepared) => ctx.deps.uploader.upload(prepared, accessToken)));
+  } finally {
+    ready.forEach((prepared) => prepared.cleanup());
+  }
+
+  const succeeded: Uploaded[] = [];
+  results.forEach((result, index) => {
+    const prepared = ready[index];
+    if (result.status === 'fulfilled') succeeded.push({ prepared, uploadToken: result.value.uploadToken });
+    else if (isQuotaError(result.reason)) ctx.stoppedReason = QUOTA_STOP_REASON; // 下次再傳，不算失敗
+    else onFailure(prepared.assetId, result.reason);
+  });
+  return succeeded;
+}
+
+async function backUpAlbum(album: AlbumToBackUp, albumIndex: number, albumCount: number, ctx: RunContext) {
+  const { deps } = ctx;
+  const photosAlbumId = await resolvePhotosAlbum(album, ctx);
+  const allIds = await deps.media.listImageAssetIds(album.id);
+  const pending = pendingAssetIds(allIds, await deps.records.uploadedAssetIds(album.id));
+  ctx.alreadyBackedUp += allIds.length - pending.length;
+
   let albumDone = 0;
   const report = (phase: BackupProgress['phase']) =>
-    options.onProgress?.({
+    ctx.options.onProgress?.({
       phase,
       albumTitle: album.title,
       albumIndex,
       albumCount,
       albumPending: pending.length,
       albumDone,
-      uploaded: counters.uploaded,
-      failed: counters.failed.length,
-      alreadyBackedUp: counters.alreadyBackedUp,
+      uploaded: ctx.uploaded,
+      failed: ctx.failed.length,
+      alreadyBackedUp: ctx.alreadyBackedUp,
     });
   const fail = (assetId: string, error: unknown) => {
     console.warn('[backup] asset failed', album.title, assetId, error);
-    counters.failed.push({ albumTitle: album.title, assetId, message: errorMessage(error) });
+    ctx.failed.push({ albumTitle: album.title, assetId, message: errorMessage(error) });
     albumDone += 1;
   };
 
   report('preparing');
   for (const batch of chunk(pending, deps.batchSize)) {
-    if (options.signal?.aborted) return;
-    const ready = await prepareBatch(batch, album, folder, deps, fail, options.signal);
+    if (shouldStop(ctx)) return;
+    const ready = await prepareBatch(batch, ctx, fail);
     report('uploading');
+    const uploaded = await uploadBatch(ready, ctx, fail);
 
-    // 整批同時交給系統的背景上傳；App 被暫停時系統會繼續傳。
-    // 不傳取消訊號：按停止只是不開始下一批，已交出的這一批讓它傳完。
-    const results = await Promise.allSettled(
-      ready.map(({ prepared, sessionUri }) => deps.uploader.upload(sessionUri, prepared)),
-    );
-    ready.forEach(({ prepared }) => prepared.cleanup());
-
-    for (const [index, result] of results.entries()) {
-      const { prepared } = ready[index];
-      if (result.status === 'fulfilled') {
-        counters.uploaded += 1;
-        albumDone += 1;
-        await recordUploaded(deps, album.id, prepared.assetId, result.value.fileId);
-      } else {
-        fail(prepared.assetId, result.reason);
+    // 放進相簿：同一使用者不能平行呼叫 batchCreate，逐批送
+    for (const group of chunk(uploaded, BATCH_CREATE_MAX_ITEMS)) {
+      try {
+        const created = await deps.photos.batchCreate(
+          photosAlbumId,
+          group.map(({ prepared, uploadToken }) => ({ uploadToken, fileName: prepared.name })),
+        );
+        for (const [index, result] of created.entries()) {
+          const { assetId } = group[index].prepared;
+          if (!result.ok) {
+            fail(assetId, new Error(result.message));
+            continue;
+          }
+          ctx.uploaded += 1;
+          albumDone += 1;
+          await recordUploaded(deps, album.id, assetId, result.mediaItemId);
+        }
+      } catch (error) {
+        // 超過配額：停止並下次重傳，不算失敗
+        if (isQuotaError(error)) ctx.stoppedReason = QUOTA_STOP_REASON;
+        else group.forEach(({ prepared }) => fail(prepared.assetId, error));
       }
       report('uploading');
     }
@@ -221,10 +219,10 @@ async function backUpAlbum(
   report('done');
 }
 
-/** 本機紀錄只是快取（去重以 Drive 為準），寫入失敗只記警告。 */
-async function recordUploaded(deps: BackupDeps, albumId: string, assetId: string, fileId: string): Promise<void> {
+/** 寫入失敗只記警告：下次會重傳，但 Google 相簿對相同檔案只會留一份。 */
+async function recordUploaded(deps: BackupDeps, albumId: string, assetId: string, mediaItemId: string) {
   try {
-    await deps.records.markUploaded(albumId, assetId, fileId);
+    await deps.records.markUploaded(albumId, assetId, mediaItemId);
   } catch (error) {
     console.warn('[backup] markUploaded failed', albumId, assetId, error);
   }
@@ -235,25 +233,37 @@ export async function runBackup(
   deps: BackupDeps,
   options: RunOptions = {},
 ): Promise<BackupSummary> {
-  const counters: Counters = { uploaded: 0, alreadyBackedUp: 0, failed: [] };
-  const root = await deps.drive.ensureFolder(deps.rootFolderName);
-  const folders = await resolveAlbumFolders(albums, root, deps.drive);
+  const ctx: RunContext = {
+    deps,
+    options,
+    links: new Map(await deps.records.allAlbumLinks()),
+    appAlbums: null,
+    uploaded: 0,
+    alreadyBackedUp: 0,
+    failed: [],
+    stoppedReason: null,
+  };
 
   for (const [index, album] of albums.entries()) {
-    if (options.signal?.aborted) break;
+    if (shouldStop(ctx)) break;
     try {
-      await backUpAlbum(album, index, albums.length, folders.get(album.id)!, deps, counters, options);
+      await backUpAlbum(album, index, albums.length, ctx);
     } catch (error) {
-      // 單一相簿失敗（被刪除、權限改變、Drive 暫時錯誤）不影響其他相簿
+      if (isQuotaError(error)) {
+        ctx.stoppedReason = QUOTA_STOP_REASON;
+        break;
+      }
+      // 單一相簿失敗（被刪除、權限改變、暫時錯誤）不影響其他相簿
       console.warn('[backup] album failed', album.title, error);
-      counters.failed.push({ albumTitle: album.title, assetId: null, message: errorMessage(error) });
+      ctx.failed.push({ albumTitle: album.title, assetId: null, message: errorMessage(error) });
     }
   }
 
   return {
-    uploaded: counters.uploaded,
-    alreadyBackedUp: counters.alreadyBackedUp,
-    failed: counters.failed,
+    uploaded: ctx.uploaded,
+    alreadyBackedUp: ctx.alreadyBackedUp,
+    failed: ctx.failed,
     cancelled: options.signal?.aborted ?? false,
+    stoppedReason: ctx.stoppedReason,
   };
 }

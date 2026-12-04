@@ -1,54 +1,50 @@
-import { APP_PROPERTY_ALBUM_ID, APP_PROPERTY_ASSET_ID } from '../backupPlan';
+import { PhotosApiError } from '../../photos/photosClient';
 import { type BackupDeps, type BackupProgress, type PreparedAsset, runBackup } from '../backupRunner';
 
-type FakeFile = { id: string; name: string; parentId: string; appProperties: Record<string, string> };
+type FakeAlbum = { id: string; title: string; items: string[] };
 
-/** 記憶體裡的假 Drive + 假相簿 + 假上傳，用來驗證備份流程。 */
+/** 記憶體裡的假 Google 相簿 + 假 iPhone 相簿 + 假上傳 + 假本機紀錄。 */
 function createFakes(options: {
   albumAssets: Record<string, string[]>;
   failPrepare?: string[];
   failUpload?: string[];
-  existingFiles?: FakeFile[];
+  failCreate?: string[];
+  existingAlbums?: FakeAlbum[];
 }) {
-  const files: FakeFile[] = [...(options.existingFiles ?? [])];
-  let nextId = files.length + 1;
-  const sessions = new Map<string, Omit<FakeFile, 'id'>>();
+  const photosAlbums: FakeAlbum[] = [...(options.existingAlbums ?? [])];
+  let nextId = 1;
+  const tokens = new Map<string, string>(); // upload token → asset id
   const cleaned: string[] = [];
   const uploadCalls: string[] = [];
-  const marked: string[] = [];
-
-  const newId = () => `id${nextId++}`;
+  const batchCreateSizes: number[] = [];
+  const links = new Map<string, string>();
+  const uploaded = new Map<string, Set<string>>();
 
   const deps: BackupDeps = {
-    rootFolderName: '相簿備份',
     batchSize: 2,
-    drive: {
-      async ensureFolder(name, parentId) {
-        const found = files.find((f) => f.name === name && f.parentId === (parentId ?? 'root'));
-        if (found) return { id: found.id, name: found.name };
-        const created = { id: newId(), name, parentId: parentId ?? 'root', appProperties: {} };
-        files.push(created);
-        return { id: created.id, name };
+    getAccessToken: async () => 'token',
+    photos: {
+      async createAlbum(title) {
+        const album = { id: `p${nextId++}`, title, items: [] };
+        photosAlbums.push(album);
+        return { id: album.id, title };
       },
-      async listChildFolders(parentId) {
-        return files.filter((f) => f.parentId === parentId && f.name !== '' && !f.appProperties[APP_PROPERTY_ASSET_ID]);
+      async getAlbum(id) {
+        const album = photosAlbums.find((a) => a.id === id);
+        return album ? { id: album.id, title: album.title } : null;
       },
-      async findFolderByAppProperty(key, value, parentId) {
-        const found = files.find((f) => f.parentId === parentId && f.appProperties[key] === value);
-        return found ? { id: found.id, name: found.name } : null;
+      async listAlbums() {
+        return photosAlbums.map(({ id, title }) => ({ id, title }));
       },
-      async createFolder(name, parentId, appProperties) {
-        const created = { id: newId(), name, parentId: parentId ?? 'root', appProperties: { ...(appProperties ?? {}) } };
-        files.push(created);
-        return { id: created.id, name };
-      },
-      async listFilesWithAppProperty(folderId, key, value) {
-        return files.filter((f) => f.parentId === folderId && f.appProperties[key] === value);
-      },
-      async createResumableSession(metadata) {
-        const uri = `session:${sessions.size + 1}`;
-        sessions.set(uri, { name: metadata.name, parentId: metadata.parentId, appProperties: { ...metadata.appProperties } });
-        return uri;
+      async batchCreate(albumId, items) {
+        batchCreateSizes.push(items.length);
+        const album = photosAlbums.find((a) => a.id === albumId)!;
+        return items.map((item) => {
+          const assetId = tokens.get(item.uploadToken)!;
+          if (options.failCreate?.includes(assetId)) return { ok: false as const, message: '格式不支援' };
+          album.items.push(assetId);
+          return { ok: true as const, mediaItemId: `m-${assetId}` };
+        });
       },
     },
     media: {
@@ -62,51 +58,56 @@ function createFakes(options: {
           localUri: `file:///cache/${assetId}.jpg`,
           name: `${assetId}.jpg`,
           mimeType: 'image/jpeg',
-          size: 100,
           cleanup: () => cleaned.push(assetId),
         };
       },
     },
     uploader: {
-      async upload(sessionUri, prepared) {
+      async upload(prepared) {
         uploadCalls.push(prepared.assetId);
         if (options.failUpload?.includes(prepared.assetId)) throw new Error('網路錯誤');
-        const session = sessions.get(sessionUri)!;
-        const file = { id: newId(), ...session };
-        files.push(file);
-        return { fileId: file.id };
+        const token = `t-${prepared.assetId}-${tokens.size}`;
+        tokens.set(token, prepared.assetId);
+        return { uploadToken: token };
       },
     },
     records: {
-      async replaceAlbum() {},
+      async allAlbumLinks() {
+        return new Map(links);
+      },
+      async saveAlbumLink(albumId, photosAlbumId) {
+        if (links.get(albumId) !== photosAlbumId) uploaded.delete(albumId);
+        links.set(albumId, photosAlbumId);
+      },
+      async uploadedAssetIds(albumId) {
+        return new Set(uploaded.get(albumId) ?? []);
+      },
       async markUploaded(albumId, assetId) {
-        marked.push(`${albumId}:${assetId}`);
+        uploaded.set(albumId, new Set([...(uploaded.get(albumId) ?? []), assetId]));
       },
     },
   };
 
-  return { deps, files, cleaned, uploadCalls, marked };
+  return { deps, photosAlbums, cleaned, uploadCalls, batchCreateSizes, links, uploaded };
 }
 
 const albumA = { id: 'A', title: '旅行' };
 const albumB = { id: 'B', title: '家人' };
 
 describe('runBackup', () => {
-  it('在根資料夾底下為每個相簿建立同名資料夾並上傳全部照片', async () => {
+  it('為每個 iPhone 相簿建立同名的 Google 相簿並放入全部照片', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3'], B: ['b1'] } });
 
     const summary = await runBackup([albumA, albumB], fakes.deps);
 
-    expect(summary).toMatchObject({ uploaded: 4, alreadyBackedUp: 0, failed: [], cancelled: false });
-    const root = fakes.files.find((f) => f.name === '相簿備份')!;
-    const folderA = fakes.files.find((f) => f.name === '旅行')!;
-    expect(folderA.parentId).toBe(root.id);
-    expect(folderA.appProperties[APP_PROPERTY_ALBUM_ID]).toBe('A');
-    const photosInA = fakes.files.filter((f) => f.parentId === folderA.id);
-    expect(photosInA.map((f) => f.appProperties[APP_PROPERTY_ASSET_ID])).toEqual(['a1', 'a2', 'a3']);
+    expect(summary).toMatchObject({ uploaded: 4, alreadyBackedUp: 0, failed: [], cancelled: false, stoppedReason: null });
+    expect(fakes.photosAlbums.map((a) => [a.title, a.items])).toEqual([
+      ['旅行', ['a1', 'a2', 'a3']],
+      ['家人', ['b1']],
+    ]);
   });
 
-  it('再跑一次時不重複上傳', async () => {
+  it('再跑一次時不重複上傳，也不重建相簿', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
     await runBackup([albumA], fakes.deps);
     fakes.uploadCalls.length = 0;
@@ -115,7 +116,7 @@ describe('runBackup', () => {
 
     expect(summary).toMatchObject({ uploaded: 0, alreadyBackedUp: 2 });
     expect(fakes.uploadCalls).toEqual([]);
-    expect(fakes.files.filter((f) => f.name === '旅行')).toHaveLength(1);
+    expect(fakes.photosAlbums).toHaveLength(1);
   });
 
   it('新增的照片才上傳', async () => {
@@ -132,27 +133,57 @@ describe('runBackup', () => {
     expect(fakes.uploadCalls).toEqual(['a2']);
   });
 
-  it('相簿改名後仍沿用原本的資料夾（用相簿 id 找）', async () => {
+  it('iPhone 相簿改名後仍沿用原本的 Google 相簿（用對應紀錄找）', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1'] } });
     await runBackup([albumA], fakes.deps);
 
     await runBackup([{ id: 'A', title: '旅行 2024' }], fakes.deps);
 
-    const folders = fakes.files.filter((f) => f.appProperties[APP_PROPERTY_ALBUM_ID] === 'A' && !f.appProperties[APP_PROPERTY_ASSET_ID]);
-    expect(folders).toHaveLength(1);
+    expect(fakes.photosAlbums).toHaveLength(1);
   });
 
-  it('同名相簿放進不同資料夾', async () => {
+  it('同名的 iPhone 相簿各自建一本 Google 相簿', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1'], C: ['c1'] } });
 
     await runBackup([albumA, { id: 'C', title: '旅行' }], fakes.deps);
 
-    const names = fakes.files.filter((f) => f.appProperties[APP_PROPERTY_ALBUM_ID] && !f.appProperties[APP_PROPERTY_ASSET_ID]).map((f) => f.name);
-    expect(names.sort()).toEqual(['旅行', '旅行 (2)']);
+    expect(fakes.photosAlbums.map((a) => [a.title, a.items])).toEqual([
+      ['旅行', ['a1']],
+      ['旅行', ['c1']],
+    ]);
+  });
+
+  it('Google 相簿被使用者刪掉時重建，並重新上傳該相簿全部照片', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
+    await runBackup([albumA], fakes.deps);
+    fakes.photosAlbums.length = 0;
+    fakes.uploadCalls.length = 0;
+
+    const summary = await runBackup([albumA], fakes.deps);
+
+    expect(summary).toMatchObject({ uploaded: 2, alreadyBackedUp: 0 });
+    expect(fakes.photosAlbums.map((a) => a.items)).toEqual([['a1', 'a2']]);
+  });
+
+  it('本機紀錄不見時（重裝 App），沿用 App 先前建立的唯一同名相簿', async () => {
+    const fakes = createFakes({
+      albumAssets: { A: ['a1'] },
+      existingAlbums: [{ id: 'old', title: '旅行', items: [] }],
+    });
+
+    await runBackup([albumA], fakes.deps);
+
+    expect(fakes.photosAlbums).toHaveLength(1);
+    expect(fakes.links.get('A')).toBe('old');
   });
 
   it('單張失敗不影響其他照片，並回報失敗原因', async () => {
-    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3'] }, failPrepare: ['a1'], failUpload: ['a3'] });
+    const fakes = createFakes({
+      albumAssets: { A: ['a1', 'a2', 'a3', 'a4'] },
+      failPrepare: ['a1'],
+      failUpload: ['a3'],
+      failCreate: ['a4'],
+    });
 
     const summary = await runBackup([albumA], fakes.deps);
 
@@ -160,6 +191,7 @@ describe('runBackup', () => {
     expect(summary.failed.map((f) => [f.assetId, f.albumTitle, f.message])).toEqual([
       ['a1', '旅行', '無法讀取 a1'],
       ['a3', '旅行', '網路錯誤'],
+      ['a4', '旅行', '格式不支援'],
     ]);
   });
 
@@ -176,10 +208,94 @@ describe('runBackup', () => {
 
     await runBackup([albumA], fakes.deps);
 
-    expect(fakes.marked).toEqual(['A:a1']);
+    expect([...(fakes.uploaded.get('A') ?? [])]).toEqual(['a1']);
   });
 
-  it('準備階段按停止：已準備好的照完傳完，其餘不算失敗', async () => {
+  it('batchCreate 每次最多 50 張', async () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `a${i}`);
+    const fakes = createFakes({ albumAssets: { A: ids } });
+
+    const summary = await runBackup([albumA], { ...fakes.deps, batchSize: 60 });
+
+    expect(summary.uploaded).toBe(60);
+    expect(fakes.batchCreateSizes).toEqual([50, 10]);
+  });
+
+  it('batchCreate 整批失敗時，這批照片都記為失敗', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      photos: {
+        ...fakes.deps.photos,
+        batchCreate: async () => {
+          throw new PhotosApiError(500, '');
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA], deps);
+
+    expect(summary.uploaded).toBe(0);
+    expect(summary.failed.map((f) => f.assetId)).toEqual(['a1', 'a2']);
+  });
+
+  it('超過 Google 每日配額（429）時停止整個備份並說明原因', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3'], B: ['b1'] } });
+    const upload = fakes.deps.uploader.upload;
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      uploader: {
+        upload: async (prepared, token) => {
+          if (prepared.assetId === 'a2') throw new PhotosApiError(429, '');
+          return upload(prepared, token);
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA, albumB], deps);
+
+    expect(summary.stoppedReason).toMatch(/上限/);
+    expect(summary.failed).toEqual([]);
+    expect(summary.uploaded).toBe(1); // a1 同批已上傳完成，照樣放進相簿
+    expect(fakes.uploadCalls).not.toContain('a3');
+    expect(fakes.uploadCalls).not.toContain('b1');
+  });
+
+  it('batchCreate 遇到配額上限時停止，這批不算失敗', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3'] } });
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      photos: {
+        ...fakes.deps.photos,
+        batchCreate: async () => {
+          throw new PhotosApiError(429, '');
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA], deps);
+
+    expect(summary).toMatchObject({ uploaded: 0, failed: [] });
+    expect(summary.stoppedReason).not.toBeNull();
+    expect(fakes.uploadCalls).toEqual(['a1', 'a2']);
+  });
+
+  it('取得 access token 失敗時暫存檔照樣清掉', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      getAccessToken: async () => {
+        throw new Error('登入過期');
+      },
+    };
+
+    const summary = await runBackup([albumA], deps);
+
+    expect(summary.failed).toEqual([{ albumTitle: '旅行', assetId: null, message: '登入過期' }]);
+    expect(fakes.cleaned).toEqual(['a1']);
+  });
+
+  it('準備階段按停止：已準備好的照樣傳完，其餘不算失敗', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3', 'a4'] } });
     const controller = new AbortController();
     const prepare = fakes.deps.media.prepare;
@@ -239,34 +355,13 @@ describe('runBackup', () => {
     expect(summary.failed).toEqual([{ albumTitle: '旅行', assetId: null, message: '相簿不存在' }]);
   });
 
-  it('不把取消訊號傳給上傳（交出的這一批讓它傳完）', async () => {
-    const fakes = createFakes({ albumAssets: { A: ['a1'] } });
-    const signals: (AbortSignal | undefined)[] = [];
-    const upload = fakes.deps.uploader.upload;
-    const deps: BackupDeps = {
-      ...fakes.deps,
-      uploader: {
-        upload: async (uri, prepared, signal) => {
-          signals.push(signal);
-          return upload(uri, prepared);
-        },
-      },
-    };
-
-    await runBackup([albumA], deps, { signal: new AbortController().signal });
-
-    expect(signals).toEqual([undefined]);
-  });
-
   it('取消後不再開始下一批，已完成的保留', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3', 'a4', 'a5'] } });
     const controller = new AbortController();
-    const progress: BackupProgress[] = [];
 
     const summary = await runBackup([albumA], fakes.deps, {
       signal: controller.signal,
       onProgress: (p) => {
-        progress.push(p);
         if (p.uploaded === 2) controller.abort();
       },
     });
@@ -282,8 +377,7 @@ describe('runBackup', () => {
 
     await runBackup([albumA], fakes.deps, { onProgress: (p) => progress.push(p) });
 
-    const last = progress[progress.length - 1];
-    expect(last).toMatchObject({
+    expect(progress[progress.length - 1]).toMatchObject({
       albumTitle: '旅行',
       albumIndex: 0,
       albumCount: 1,

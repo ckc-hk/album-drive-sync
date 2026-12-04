@@ -84,7 +84,7 @@ export function AlbumListScreen({ state, locked }: { state: AlbumSelectionState;
             />
           )}
           {state.duplicateTitles.size > 0 && (
-            <Banner text={`有相簿同名：${[...state.duplicateTitles].join('、')}。備份時會放進不同名稱的資料夾。`} />
+            <Banner text={`有相簿同名：${[...state.duplicateTitles].join('、')}。Google 相簿裡會各有一本同名相簿。`} />
           )}
           {state.error && <Text style={styles.error}>{state.error}</Text>}
         </View>

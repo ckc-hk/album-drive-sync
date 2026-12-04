@@ -1,68 +1,48 @@
 import {
-  APP_PROPERTY_ALBUM_ID,
-  APP_PROPERTY_ASSET_ID,
-  assignFolderNames,
-  buildAppProperties,
   chunk,
-  creationTimeToIso,
-  driveFileName,
+  findReusableAlbum,
   isStaleTempFile,
   mimeTypeForFile,
   pendingAssetIds,
-  uploadedAssetsFromDrive,
+  photosAlbumTitle,
+  uploadFileName,
 } from '../backupPlan';
 
-describe('assignFolderNames', () => {
-  it('資料夾名稱 = 相簿名稱（去掉前後空白）', () => {
-    const names = assignFolderNames([{ id: 'a', title: ' 旅行 ' }]);
-
-    expect(names.get('a')).toBe('旅行');
-  });
-
-  it('同名相簿依 id 排序後，第二個起加上編號', () => {
-    const names = assignFolderNames([
-      { id: 'b', title: '旅行' },
-      { id: 'a', title: '旅行' },
-      { id: 'c', title: '旅行' },
-    ]);
-
-    expect(names.get('a')).toBe('旅行');
-    expect(names.get('b')).toBe('旅行 (2)');
-    expect(names.get('c')).toBe('旅行 (3)');
-  });
-
-  it('編號後的名稱和其他相簿撞名時繼續往後編', () => {
-    const names = assignFolderNames([
-      { id: 'a', title: '旅行' },
-      { id: 'b', title: '旅行' },
-      { id: 'c', title: '旅行 (2)' },
-    ]);
-
-    expect(new Set(names.values()).size).toBe(3);
-    expect(names.get('c')).toBe('旅行 (2)');
-    expect(names.get('b')).toBe('旅行 (3)');
-  });
-
-  it('避開 Drive 上其他相簿已經使用的資料夾名稱', () => {
-    const names = assignFolderNames([{ id: 'new', title: '旅行' }], new Set(['旅行']));
-
-    expect(names.get('new')).toBe('旅行 (2)');
+describe('photosAlbumTitle', () => {
+  it('Google 相簿名稱 = iPhone 相簿名稱（去掉前後空白）', () => {
+    expect(photosAlbumTitle('  旅行 ')).toBe('旅行');
   });
 
   it('空白名稱改用「未命名相簿」', () => {
-    expect(assignFolderNames([{ id: 'a', title: '  ' }]).get('a')).toBe('未命名相簿');
+    expect(photosAlbumTitle('  ')).toBe('未命名相簿');
   });
 });
 
-describe('creationTimeToIso', () => {
-  it('expo-media-library 給的是「秒」，轉成 ISO 8601', () => {
-    expect(creationTimeToIso(1717200000)).toBe('2024-06-01T00:00:00.000Z');
+describe('findReusableAlbum', () => {
+  const appAlbums = [
+    { id: 'p1', title: '旅行' },
+    { id: 'p2', title: '家人' },
+    { id: 'p3', title: '家人' },
+  ];
+
+  it('App 建過唯一一本同名相簿、且沒有對應到別的 iPhone 相簿時沿用', () => {
+    expect(findReusableAlbum('旅行', appAlbums, new Set())).toBe('p1');
   });
 
-  it('沒有時間或不合理時回傳 undefined', () => {
-    expect(creationTimeToIso(null)).toBeUndefined();
-    expect(creationTimeToIso(0)).toBeUndefined();
-    expect(creationTimeToIso(Number.NaN)).toBeUndefined();
+  it('已對應到其他 iPhone 相簿的不沿用', () => {
+    expect(findReusableAlbum('旅行', appAlbums, new Set(['p1']))).toBeNull();
+  });
+
+  it('同名的有兩本以上時無法判斷，不沿用', () => {
+    expect(findReusableAlbum('家人', appAlbums, new Set())).toBeNull();
+  });
+
+  it('排除已使用的之後只剩一本時沿用', () => {
+    expect(findReusableAlbum('家人', appAlbums, new Set(['p2']))).toBe('p3');
+  });
+
+  it('沒有同名相簿時回傳 null', () => {
+    expect(findReusableAlbum('工作', appAlbums, new Set())).toBeNull();
   });
 });
 
@@ -79,26 +59,6 @@ describe('isStaleTempFile', () => {
 
   it('讀不到修改時間時保留', () => {
     expect(isStaleTempFile(null, 25 * hour, 24 * hour)).toBe(false);
-  });
-});
-
-describe('uploadedAssetsFromDrive', () => {
-  it('從 Drive 檔案的自訂屬性整理出「照片 id → Drive 檔案 id」', () => {
-    const uploaded = uploadedAssetsFromDrive([
-      { id: 'f1', name: 'a.jpg', appProperties: { [APP_PROPERTY_ASSET_ID]: 'ph://1' } },
-      { id: 'f2', name: 'b.jpg', appProperties: { [APP_PROPERTY_ASSET_ID]: 'ph://2' } },
-    ]);
-
-    expect([...uploaded]).toEqual([
-      ['ph://1', 'f1'],
-      ['ph://2', 'f2'],
-    ]);
-  });
-
-  it('略過沒有照片 id 的檔案（例如使用者自己放進資料夾的）', () => {
-    const uploaded = uploadedAssetsFromDrive([{ id: 'f1', name: 'note.txt', appProperties: {} }]);
-
-    expect(uploaded.size).toBe(0);
   });
 });
 
@@ -122,21 +82,27 @@ describe('chunk', () => {
   });
 });
 
-describe('driveFileName', () => {
+describe('uploadFileName', () => {
   it('沿用原始檔名', () => {
-    expect(driveFileName('IMG_0001.HEIC', 'file:///tmp/IMG_0001.HEIC')).toBe('IMG_0001.HEIC');
+    expect(uploadFileName('IMG_0001.HEIC', 'file:///tmp/IMG_0001.HEIC')).toBe('IMG_0001.HEIC');
   });
 
   it('編輯過的照片實際檔案是 JPEG 時，副檔名跟著實際檔案', () => {
-    expect(driveFileName('IMG_0001.HEIC', 'file:///tmp/FullSizeRender.jpg')).toBe('IMG_0001.jpg');
+    expect(uploadFileName('IMG_0001.HEIC', 'file:///tmp/FullSizeRender.jpg')).toBe('IMG_0001.jpg');
   });
 
   it('沒有原始檔名時用實際檔名', () => {
-    expect(driveFileName(null, 'file:///tmp/abc.png')).toBe('abc.png');
+    expect(uploadFileName(null, 'file:///tmp/abc.png')).toBe('abc.png');
   });
 
   it('網址編碼的路徑會先解碼', () => {
-    expect(driveFileName(null, 'file:///tmp/my%20photo.jpg')).toBe('my photo.jpg');
+    expect(uploadFileName(null, 'file:///tmp/my%20photo.jpg')).toBe('my photo.jpg');
+  });
+
+  it('檔名超過 255 字元時截短，保留副檔名', () => {
+    const name = uploadFileName('a'.repeat(300) + '.HEIC', 'file:///tmp/x.HEIC');
+    expect(name).toHaveLength(255);
+    expect(name.endsWith('.HEIC')).toBe(true);
   });
 });
 
@@ -158,15 +124,3 @@ describe('mimeTypeForFile', () => {
   });
 });
 
-describe('buildAppProperties', () => {
-  it('標記相簿與照片 id，之後可用來查哪些已上傳', () => {
-    expect(buildAppProperties('album-1', 'ph://ABC/L0/001')).toEqual({
-      [APP_PROPERTY_ALBUM_ID]: 'album-1',
-      [APP_PROPERTY_ASSET_ID]: 'ph://ABC/L0/001',
-    });
-  });
-
-  it('超過 Drive 限制（key + value 124 bytes）時拋錯', () => {
-    expect(() => buildAppProperties('a', 'x'.repeat(200))).toThrow();
-  });
-});
