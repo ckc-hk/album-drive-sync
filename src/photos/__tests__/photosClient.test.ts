@@ -1,3 +1,4 @@
+import { AbortedError } from '../../shared/sleep';
 import { PhotosApiError, createPhotosClient, isQuotaError } from '../photosClient';
 
 type Call = { url: string; method: string; headers: Record<string, string>; body: unknown };
@@ -156,6 +157,18 @@ describe('createPhotosClient', () => {
       PhotosApiError,
     );
     expect(sleeps).toEqual([]);
+  });
+
+  it('等待重試時按停止，立刻以 AbortedError 結束（不必等 30 秒）', async () => {
+    const controller = new AbortController();
+    const fake = fakeFetch([jsonResponse(429, {})]);
+    const photos = createPhotosClient(async () => 'token-1', { fetch: fake.fetchImpl, signal: controller.signal });
+
+    const promise = photos.createAlbum('A');
+    controller.abort();
+
+    await expect(promise).rejects.toBeInstanceOf(AbortedError);
+    expect(fake.calls).toHaveLength(1);
   });
 
   it('4xx（429 以外）不重試', async () => {

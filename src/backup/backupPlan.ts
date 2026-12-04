@@ -1,4 +1,7 @@
-// 備份規劃的純函式：相簿命名與沿用、去重、分批、檔名與 MIME。
+// 備份規劃的純函式：相簿命名與沿用、去重、分批、檔名與 MIME、重試。
+
+import { PhotosApiError } from '../photos/photosClient';
+import { isAbortedError } from '../shared/sleep';
 
 const UNTITLED_ALBUM = '未命名相簿';
 
@@ -100,4 +103,26 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 export function mimeTypeForFile(name: string): string {
   const { ext } = splitExtension(name);
   return MIME_BY_EXTENSION[ext.toLowerCase()] ?? 'application/octet-stream';
+}
+
+const UPLOAD_RATE_LIMIT_DELAY_MS = 30_000;
+const UPLOAD_TRANSIENT_DELAY_MS = 2_000;
+/** upload token 有效一天；保留一小時餘裕 */
+const UPLOAD_TOKEN_MAX_AGE_MS = 23 * 60 * 60 * 1000;
+
+/**
+ * 照片檔案上傳失敗後，等多久再重試；null = 不重試。
+ * 429 依官方建議至少等 30 秒；5xx 與網路錯誤（沒有 HTTP 狀態碼）短暫等待；其他 4xx 重試也沒用。
+ */
+export function uploadRetryDelayMs(error: unknown): number | null {
+  if (isAbortedError(error)) return null;
+  if (error instanceof PhotosApiError) {
+    if (error.status === 429) return UPLOAD_RATE_LIMIT_DELAY_MS;
+    return error.status >= 500 ? UPLOAD_TRANSIENT_DELAY_MS : null;
+  }
+  return UPLOAD_TRANSIENT_DELAY_MS;
+}
+
+export function isUploadTokenUsable(createdAtMs: number, nowMs: number): boolean {
+  return nowMs - createdAtMs < UPLOAD_TOKEN_MAX_AGE_MS;
 }

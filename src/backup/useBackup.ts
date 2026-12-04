@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from 'react';
 import { getAccessToken } from '../auth/googleAuth';
 import { getDatabase } from '../db/database';
 import { createPhotosClient } from '../photos/photosClient';
+import { sleep } from '../shared/sleep';
 import { createSqliteBackupRecords } from './backupRecords';
 import { type AlbumToBackUp, type BackupProgress, type BackupSummary, runBackup } from './backupRunner';
 import { clearStaleUploadFiles, nativeMedia } from './nativeMedia';
@@ -42,7 +43,10 @@ export function useBackup() {
         {
           batchSize: UPLOAD_BATCH_SIZE,
           getAccessToken,
-          photos: createPhotosClient(getAccessToken),
+          now: Date.now,
+          sleep,
+          // 按停止時中斷 429 等待（不必等滿 30～60 秒）
+          photos: createPhotosClient(getAccessToken, { signal: controller.signal }),
           media: nativeMedia,
           uploader: nativeUploader,
           records,

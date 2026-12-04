@@ -3,6 +3,8 @@
 //
 // scope：photoslibrary.appendonly（建相簿、上傳）＋ photoslibrary.readonly.appcreateddata（查回 App 建的相簿）。
 
+import { sleep as abortableSleep } from '../shared/sleep';
+
 const API_BASE = 'https://photoslibrary.googleapis.com/v1';
 
 /** mediaItems.batchCreate 一次最多 50 張 */
@@ -49,10 +51,11 @@ type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 export type PhotosClientOptions = {
   readonly fetch?: FetchLike;
-  readonly sleep?: (ms: number) => Promise<void>;
+  /** 測試用：取代等待 */
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** 使用者按停止時中斷重試前的等待（以 AbortedError 結束） */
+  readonly signal?: AbortSignal;
 };
-
-const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function retryDelayMs(status: number, attempt: number, retryServerErrors: boolean): number | null {
   if (attempt >= MAX_ATTEMPTS) return null;
@@ -71,7 +74,7 @@ type BatchCreateResponse = {
 
 export function createPhotosClient(getAccessToken: GetAccessToken, options: PhotosClientOptions = {}) {
   const fetchImpl: FetchLike = options.fetch ?? ((url, init) => fetch(url, init));
-  const sleep = options.sleep ?? defaultSleep;
+  const sleep = options.sleep ?? abortableSleep;
 
   /** 送出請求；429／5xx 依官方建議等待後重試，其他錯誤直接拋出。 */
   // retryServerErrors=false：非冪等的請求（batchCreate）遇到 5xx 可能其實已成功，不重送
@@ -91,7 +94,7 @@ export function createPhotosClient(getAccessToken: GetAccessToken, options: Phot
       const delay = retryDelayMs(response.status, attempt, retryServerErrors);
       if (delay !== null) {
         console.warn(`[photos] ${response.status}，${delay / 1000} 秒後重試`, url);
-        await sleep(delay);
+        await sleep(delay, options.signal);
         continue;
       }
       const body = await response.text();

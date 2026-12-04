@@ -1,4 +1,6 @@
 import { PhotosApiError } from '../../photos/photosClient';
+import { AbortedError } from '../../shared/sleep';
+import type { PendingUpload } from '../backupRecords';
 import { type BackupDeps, type BackupProgress, type PreparedAsset, runBackup } from '../backupRunner';
 
 type FakeAlbum = { id: string; title: string; items: string[] };
@@ -10,6 +12,8 @@ function createFakes(options: {
   albumVideos?: Record<string, number>;
   failPrepare?: string[];
   failUpload?: string[];
+  /** 第一次上傳失敗（網路錯誤），重試就成功 */
+  failUploadOnce?: string[];
   failCreate?: string[];
   existingAlbums?: FakeAlbum[];
 }) {
@@ -21,10 +25,18 @@ function createFakes(options: {
   const batchCreateSizes: number[] = [];
   const links = new Map<string, string>();
   const uploaded = new Map<string, Set<string>>();
+  const pendingUploads = new Map<string, Map<string, PendingUpload>>();
+  const sleeps: number[] = [];
+  const failedOnce = new Set<string>();
+  const clock = { now: 1_000_000 };
 
   const deps: BackupDeps = {
     batchSize: 2,
     getAccessToken: async () => 'token',
+    now: () => clock.now,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
     photos: {
       async createAlbum(title) {
         const album = { id: `p${nextId++}`, title, items: [] };
@@ -50,8 +62,10 @@ function createFakes(options: {
       },
     },
     media: {
-      async listImageAssetIds(albumId) {
-        return options.albumAssets[albumId] ?? [];
+      async listImageAssetIds(albumId, onListed) {
+        const ids = options.albumAssets[albumId] ?? [];
+        onListed?.(ids.length);
+        return ids;
       },
       async countAssets(albumId) {
         return (options.albumAssets[albumId]?.length ?? 0) + (options.albumVideos?.[albumId] ?? 0);
@@ -71,6 +85,10 @@ function createFakes(options: {
       async upload(prepared) {
         uploadCalls.push(prepared.assetId);
         if (options.failUpload?.includes(prepared.assetId)) throw new Error('網路錯誤');
+        if (options.failUploadOnce?.includes(prepared.assetId) && !failedOnce.has(prepared.assetId)) {
+          failedOnce.add(prepared.assetId);
+          throw new Error('網路中斷');
+        }
         const token = `t-${prepared.assetId}-${tokens.size}`;
         tokens.set(token, prepared.assetId);
         return { uploadToken: token };
@@ -90,10 +108,23 @@ function createFakes(options: {
       async markUploaded(albumId, assetId) {
         uploaded.set(albumId, new Set([...(uploaded.get(albumId) ?? []), assetId]));
       },
+      async savePendingUploads(albumId, items) {
+        const map = new Map(pendingUploads.get(albumId) ?? []);
+        items.forEach((item) => map.set(item.assetId, item));
+        pendingUploads.set(albumId, map);
+      },
+      async pendingUploads(albumId) {
+        return [...(pendingUploads.get(albumId)?.values() ?? [])];
+      },
+      async removePendingUploads(albumId, assetIds) {
+        const map = new Map(pendingUploads.get(albumId) ?? []);
+        assetIds.forEach((id) => map.delete(id));
+        pendingUploads.set(albumId, map);
+      },
     },
   };
 
-  return { deps, photosAlbums, cleaned, uploadCalls, batchCreateSizes, links, uploaded };
+  return { deps, photosAlbums, cleaned, uploadCalls, batchCreateSizes, links, uploaded, pendingUploads, sleeps, clock };
 }
 
 const albumA = { id: 'A', title: '旅行' };
@@ -286,7 +317,9 @@ describe('runBackup', () => {
 
     expect(summary.stoppedReason).toMatch(/上限/);
     expect(summary.failed).toEqual([]);
-    expect(summary.uploaded).toBe(1); // a1 同批已上傳完成，照樣放進相簿
+    // a1 同批已上傳完成：token 存著，下次開始先放進相簿（不再送注定被拒的請求）
+    expect(summary.uploaded).toBe(0);
+    expect([...(fakes.pendingUploads.get('A')?.keys() ?? [])]).toEqual(['a1']);
     expect(fakes.uploadCalls).not.toContain('a3');
     expect(fakes.uploadCalls).not.toContain('b1');
   });
@@ -416,5 +449,164 @@ describe('runBackup', () => {
       uploaded: 3,
       failed: 0,
     });
+  });
+
+  describe('上傳失敗自動重試', () => {
+    it('網路錯誤時等一下自動重試一次，成功就不算失敗', async () => {
+      const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] }, failUploadOnce: ['a2'] });
+
+      const summary = await runBackup([albumA], fakes.deps);
+
+      expect(summary).toMatchObject({ uploaded: 2, failed: [] });
+      expect(fakes.uploadCalls).toEqual(['a1', 'a2', 'a2']);
+      expect(fakes.sleeps).toEqual([2000]);
+    });
+
+    it('Google 回 429 時至少等 30 秒再試', async () => {
+      const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+      let calls = 0;
+      const upload = fakes.deps.uploader.upload;
+      const deps: BackupDeps = {
+        ...fakes.deps,
+        uploader: {
+          upload: async (prepared, token) => {
+            calls += 1;
+            if (calls === 1) throw new PhotosApiError(429, '');
+            return upload(prepared, token);
+          },
+        },
+      };
+
+      const summary = await runBackup([albumA], deps);
+
+      expect(summary).toMatchObject({ uploaded: 1, failed: [], stoppedReason: null });
+      expect(fakes.sleeps[0]).toBeGreaterThanOrEqual(30_000);
+    });
+
+    it('重試輪取 access token 失敗時，第一輪已上傳的照片照樣放進相簿', async () => {
+      const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] }, failUploadOnce: ['a2'] });
+      let tokenCalls = 0;
+      const deps: BackupDeps = {
+        ...fakes.deps,
+        getAccessToken: async () => {
+          tokenCalls += 1;
+          if (tokenCalls === 2) throw new Error('沒有網路');
+          return 'token';
+        },
+      };
+
+      const summary = await runBackup([albumA], deps);
+
+      expect(summary.uploaded).toBe(1);
+      expect(summary.failed).toEqual([{ albumTitle: '旅行', assetId: 'a2', message: '沒有網路' }]);
+      expect(fakes.cleaned.sort()).toEqual(['a1', 'a2']);
+    });
+
+    it('4xx（429 以外）不重試', async () => {
+      const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+      const deps: BackupDeps = {
+        ...fakes.deps,
+        uploader: {
+          upload: async () => {
+            throw new PhotosApiError(400, '');
+          },
+        },
+      };
+
+      const summary = await runBackup([albumA], deps);
+
+      expect(summary.failed.map((f) => f.assetId)).toEqual(['a1']);
+      expect(fakes.sleeps).toEqual([]);
+    });
+
+    it('重試前的等待中按停止：不算失敗，暫存檔照樣清掉', async () => {
+      const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] }, failUploadOnce: ['a2'] });
+      const controller = new AbortController();
+      const deps: BackupDeps = {
+        ...fakes.deps,
+        sleep: async () => {
+          controller.abort();
+          throw new AbortedError();
+        },
+      };
+
+      const summary = await runBackup([albumA], deps, { signal: controller.signal });
+
+      expect(summary).toMatchObject({ cancelled: true, uploaded: 1, failed: [] });
+      expect(fakes.cleaned.sort()).toEqual(['a1', 'a2']);
+    });
+  });
+
+  describe('沒放進相簿的照片留到下次（upload token 存本機）', () => {
+    const quotaOnBatchCreate = (deps: BackupDeps): BackupDeps => ({
+      ...deps,
+      photos: {
+        ...deps.photos,
+        batchCreate: async () => {
+          throw new PhotosApiError(429, '');
+        },
+      },
+    });
+
+    it('配額用完時，已上傳的照片下次直接用留下的 token 放進相簿，不重傳', async () => {
+      const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
+      await runBackup([albumA], quotaOnBatchCreate(fakes.deps));
+      expect(fakes.uploadCalls).toEqual(['a1', 'a2']);
+
+      const summary = await runBackup([albumA], fakes.deps);
+
+      expect(summary).toMatchObject({ uploaded: 2, failed: [] });
+      expect(fakes.uploadCalls).toEqual(['a1', 'a2']);
+      expect(fakes.photosAlbums[0].items).toEqual(['a1', 'a2']);
+      expect(fakes.pendingUploads.get('A')?.size).toBe(0);
+    });
+
+    it('放進相簿時按停止：不算失敗，token 留到下次', async () => {
+      const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+      const controller = new AbortController();
+      const deps: BackupDeps = {
+        ...fakes.deps,
+        photos: {
+          ...fakes.deps.photos,
+          batchCreate: async () => {
+            controller.abort();
+            throw new AbortedError();
+          },
+        },
+      };
+
+      const summary = await runBackup([albumA], deps, { signal: controller.signal });
+
+      expect(summary).toMatchObject({ cancelled: true, uploaded: 0, failed: [] });
+      expect(fakes.pendingUploads.get('A')?.size).toBe(1);
+    });
+
+    it('超過 23 小時的 token 已失效，丟掉並重傳照片', async () => {
+      const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+      await runBackup([albumA], quotaOnBatchCreate(fakes.deps));
+      fakes.clock.now += 24 * 60 * 60 * 1000;
+
+      const summary = await runBackup([albumA], fakes.deps);
+
+      expect(summary.uploaded).toBe(1);
+      expect(fakes.uploadCalls).toEqual(['a1', 'a1']);
+    });
+
+    it('Google 回報某張建立失敗時，丟掉它的 token（下次重傳）', async () => {
+      const fakes = createFakes({ albumAssets: { A: ['a1'] }, failCreate: ['a1'] });
+
+      await runBackup([albumA], fakes.deps);
+
+      expect(fakes.pendingUploads.get('A')?.size).toBe(0);
+    });
+  });
+
+  it('讀取照片清單時回報已讀張數', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
+    const progress: BackupProgress[] = [];
+
+    await runBackup([albumA], fakes.deps, { onProgress: (p) => progress.push(p) });
+
+    expect(progress).toContainEqual(expect.objectContaining({ phase: 'listing', albumListed: 2 }));
   });
 });

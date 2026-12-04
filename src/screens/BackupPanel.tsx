@@ -16,6 +16,7 @@ type Props = {
 function progressText(progress: BackupProgress | null): string {
   if (!progress) return '準備中…';
   const album = `${progress.albumTitle}（第 ${progress.albumIndex + 1}/${progress.albumCount} 個相簿）`;
+  if (progress.phase === 'listing') return `${album}：讀取照片清單…（照片多的相簿要等一下）`;
   if (progress.phase === 'preparing') return `${album}：檢查已備份的照片…`;
   return `${album}：${progress.albumDone}/${progress.albumPending}`;
 }

@@ -41,13 +41,17 @@ function uniqueSuffix(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/** 相簿裡的照片（第一版只備份照片，不含影片），依拍攝時間由舊到新。 */
-async function listImageAssetIds(albumId: string): Promise<readonly string[]> {
+/**
+ * 相簿裡的照片（第一版只備份照片，不含影片），依拍攝時間由舊到新。
+ * 一次讀完：只能依時間等非唯一欄位排序，用 limit/offset 分頁遇到相同時間的照片可能漏掉。
+ */
+async function listImageAssetIds(albumId: string, onListed?: (count: number) => void): Promise<readonly string[]> {
   const metadata = await new Query()
     .album(new Album(albumId))
     .eq(AssetField.MEDIA_TYPE, MediaType.IMAGE)
     .orderBy({ key: AssetField.CREATION_TIME, ascending: true })
     .exeForMetadata();
+  onListed?.(metadata.length);
   return metadata.map((item) => item.id);
 }
 

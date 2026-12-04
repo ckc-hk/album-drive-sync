@@ -1,6 +1,15 @@
 // 本機備份紀錄（SQLite），也是去重的依據：Google 相簿沒有地方存 App 自己的標記。
 // 紀錄遺失（例如重裝 App）時會重傳，但 Google 相簿對相同檔案內容只會留一份。
 
+/** 已上傳但還沒放進相簿的照片 */
+export type PendingUpload = {
+  readonly assetId: string;
+  readonly uploadToken: string;
+  readonly fileName: string;
+  /** 毫秒 */
+  readonly createdAt: number;
+};
+
 export type BackupRunStatus = 'running' | 'completed' | 'cancelled' | 'failed';
 
 export type BackupRecords = {
@@ -10,6 +19,9 @@ export type BackupRecords = {
   saveAlbumLink(albumId: string, photosAlbumId: string, title: string): Promise<void>;
   uploadedAssetIds(albumId: string): Promise<ReadonlySet<string>>;
   markUploaded(albumId: string, assetId: string, mediaItemId: string): Promise<void>;
+  savePendingUploads(albumId: string, items: readonly PendingUpload[]): Promise<void>;
+  pendingUploads(albumId: string): Promise<readonly PendingUpload[]>;
+  removePendingUploads(albumId: string, assetIds: readonly string[]): Promise<void>;
   startRun(): Promise<number>;
   finishRun(
     runId: number,
@@ -68,6 +80,44 @@ export function createSqliteBackupRecords(db: RecordsDb): BackupRecords {
         mediaItemId,
         Date.now(),
       );
+    },
+
+    async savePendingUploads(albumId, items) {
+      if (items.length === 0) return;
+      await db.withTransactionAsync(async () => {
+        for (const item of items) {
+          await db.runAsync(
+            'INSERT OR REPLACE INTO pending_uploads (album_id, asset_id, upload_token, file_name, created_at) VALUES (?, ?, ?, ?, ?)',
+            albumId,
+            item.assetId,
+            item.uploadToken,
+            item.fileName,
+            item.createdAt,
+          );
+        }
+      });
+    },
+
+    async pendingUploads(albumId) {
+      const rows = await db.getAllAsync<{ asset_id: string; upload_token: string; file_name: string; created_at: number }>(
+        'SELECT asset_id, upload_token, file_name, created_at FROM pending_uploads WHERE album_id = ?',
+        albumId,
+      );
+      return rows.map((row) => ({
+        assetId: row.asset_id,
+        uploadToken: row.upload_token,
+        fileName: row.file_name,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async removePendingUploads(albumId, assetIds) {
+      if (assetIds.length === 0) return;
+      await db.withTransactionAsync(async () => {
+        for (const assetId of assetIds) {
+          await db.runAsync('DELETE FROM pending_uploads WHERE album_id = ? AND asset_id = ?', albumId, assetId);
+        }
+      });
     },
 
     async startRun() {

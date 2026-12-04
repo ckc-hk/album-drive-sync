@@ -59,6 +59,20 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 4,
+    // 已上傳、但還沒放進 Google 相簿的照片（upload token 有效一天）；下次開始時先放進相簿，不必重傳
+    sql: `
+      CREATE TABLE IF NOT EXISTS pending_uploads (
+        album_id TEXT NOT NULL,
+        asset_id TEXT NOT NULL,
+        upload_token TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (album_id, asset_id)
+      );
+    `,
+  },
 ];
 
 export function pendingMigrations(currentVersion: number, migrations: readonly Migration[]): readonly Migration[] {

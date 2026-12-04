@@ -1,5 +1,9 @@
+import { PhotosApiError } from '../../photos/photosClient';
+import { AbortedError } from '../../shared/sleep';
 import {
   chunk,
+  isUploadTokenUsable,
+  uploadRetryDelayMs,
   findReusableAlbum,
   isStaleTempFile,
   mimeTypeForFile,
@@ -124,3 +128,32 @@ describe('mimeTypeForFile', () => {
   });
 });
 
+
+describe('uploadRetryDelayMs', () => {
+  it('429 等 30 秒', () => {
+    expect(uploadRetryDelayMs(new PhotosApiError(429, ''))).toBe(30_000);
+  });
+
+  it('5xx 與網路錯誤等 2 秒', () => {
+    expect(uploadRetryDelayMs(new PhotosApiError(503, ''))).toBe(2_000);
+    expect(uploadRetryDelayMs(new Error('The network connection was lost.'))).toBe(2_000);
+  });
+
+  it('其他 4xx 與停止不重試', () => {
+    expect(uploadRetryDelayMs(new PhotosApiError(400, ''))).toBeNull();
+    expect(uploadRetryDelayMs(new PhotosApiError(401, ''))).toBeNull();
+    expect(uploadRetryDelayMs(new AbortedError())).toBeNull();
+  });
+});
+
+describe('isUploadTokenUsable', () => {
+  const hour = 60 * 60 * 1000;
+
+  it('一天內（保守取 23 小時）可用', () => {
+    expect(isUploadTokenUsable(0, 22 * hour)).toBe(true);
+  });
+
+  it('超過 23 小時視為失效', () => {
+    expect(isUploadTokenUsable(0, 24 * hour)).toBe(false);
+  });
+});
