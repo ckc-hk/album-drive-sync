@@ -32,8 +32,16 @@ function monthFromName(name: string): number {
   return ENGLISH_MONTHS.indexOf(name.slice(0, 3).toLowerCase()) + 1;
 }
 
+/** 全形轉半形（NFKC），去掉看不見的格式字元（零寬空白、方向標記等）。 */
+function normalizeTitle(title: string): string {
+  return title
+    .normalize('NFKC')
+    .replace(/[​-‏‪-‮⁠-⁤﻿]/g, '')
+    .trim();
+}
+
 export function parseDatedTitle(title: string): DatedTitle | null {
-  const text = title.trim();
+  const text = normalizeTitle(title);
 
   for (const pattern of NUMERIC_PATTERNS) {
     const match = pattern.exec(text);

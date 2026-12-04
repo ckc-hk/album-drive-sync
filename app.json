@@ -37,7 +37,7 @@
       [
         "@react-native-google-signin/google-signin",
         {
-          "iosUrlScheme": "com.googleusercontent.apps.115033090918-sgqfcscm42u4rslq7n13300u81hf9ek5"
+          "iosUrlScheme": "com.googleusercontent.apps.42247690236-j5ttfcvm8hmloteoagbtv56qpatdveug"
         }
       ],
       "expo-sqlite"

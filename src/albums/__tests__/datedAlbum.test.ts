@@ -15,6 +15,10 @@ describe('parseDatedTitle', () => {
     ['2024', { year: 2024, month: null }],
     ['2024年', { year: 2024, month: null }],
     [' 2024-05 ', { year: 2024, month: 5 }],
+    ['２０２４年５月', { year: 2024, month: 5 }], // 全形數字
+    ['2024年5月​', { year: 2024, month: 5 }], // 看不見的字元
+    ['‎2024年5月', { year: 2024, month: 5 }],
+    ['2024年5月 ', { year: 2024, month: 5 }], // 不換行空白
   ])('「%s」是年月相簿', (title, expected) => {
     expect(parseDatedTitle(title)).toEqual(expected);
   });
