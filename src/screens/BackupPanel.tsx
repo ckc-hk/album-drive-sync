@@ -1,9 +1,8 @@
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { AlbumSummary } from '../albums/albumSelection';
 import type { BackupProgress } from '../backup/backupRunner';
-import { UPLOAD_BATCH_SIZE, type useBackup } from '../backup/useBackup';
-import { DAILY_REQUEST_LIMIT, estimateRemainingPhotos } from '../quota/apiUsage';
+import type { useBackup } from '../backup/useBackup';
 import { colors } from './theme';
 
 type Props = {
@@ -12,11 +11,8 @@ type Props = {
   signedIn: boolean;
   /** 已授權 Google 相簿 */
   photosAccess: boolean;
-  /** 今天（太平洋時間）本機送出的 API 請求數 */
-  usedToday: number;
-  /** 「包含影片」開關（只控制一般影片；Live Photo 的短片一律備份） */
+  /** 「包含影片」設定（在設定頁切換） */
   includeVideos: boolean;
-  onIncludeVideosChange: (value: boolean) => void;
 };
 
 const MB = 1024 * 1024;
@@ -37,24 +33,13 @@ function progressText(progress: BackupProgress | null): string {
   return `${album}：${progress.albumDone}/${progress.albumPending}${bytesText(progress)}`;
 }
 
-/** 例：今天已用約 1,234 / 10,000 次請求・約可再傳 8,428 個項目 */
-function usageText(usedToday: number): string {
-  const remaining = estimateRemainingPhotos(usedToday, UPLOAD_BATCH_SIZE);
-  return (
-    `今天已用約 ${usedToday.toLocaleString()} / ${DAILY_REQUEST_LIMIT.toLocaleString()} 次 Google 相簿請求` +
-    `・約可再傳 ${remaining.toLocaleString()} 個項目（太平洋時間午夜重置）`
-  );
-}
-
 /** 畫面底部：開始備份、進度、取消、結果。 */
 export function BackupPanel({
   backup,
   selectedAlbums,
   signedIn,
   photosAccess,
-  usedToday,
   includeVideos,
-  onIncludeVideosChange,
 }: Props) {
   const { state } = backup;
 
@@ -69,8 +54,7 @@ export function BackupPanel({
             已上傳 {p.uploaded} 個・先前已備份 {p.alreadyBackedUp} 個{p.failed > 0 ? `・失敗 ${p.failed} 個` : ''}
           </Text>
         )}
-        <Text style={styles.muted}>{usageText(usedToday)}</Text>
-        <Text style={styles.muted}>可以切到其他 App；這一批會在背景繼續傳，回來 App 後才會放進 Google 相簿並接著下一批。</Text>
+        <Text style={styles.muted}>可以切到其他 App，這一批會在背景繼續傳；回來後接著下一批。</Text>
         {!state.cancelling && <Button label="停止" onPress={backup.cancel} kind="secondary" />}
       </View>
     );
@@ -105,7 +89,6 @@ export function BackupPanel({
             <Text style={styles.error}>{state.message}</Text>
           </>
         )}
-        <Text style={styles.muted}>{usageText(usedToday)}</Text>
         <Button label="完成" onPress={backup.reset} kind="secondary" />
       </View>
     );
@@ -121,16 +104,8 @@ export function BackupPanel({
   return (
     <View style={styles.panel}>
       {disabledReason && <Text style={styles.muted}>{disabledReason}</Text>}
-      {signedIn && <Text style={styles.muted}>{usageText(usedToday)}</Text>}
-      <View style={styles.toggleRow}>
-        <View style={styles.toggleLabel}>
-          <Text>包含影片</Text>
-          <Text style={styles.muted}>Live Photo 的短片一律備份（在 Google 相簿是另一個項目）</Text>
-        </View>
-        <Switch value={includeVideos} onValueChange={onIncludeVideosChange} />
-      </View>
       <Button
-        label={`開始備份（${selectedAlbums.length} 個相簿）`}
+        label={`開始備份（${selectedAlbums.length} 個相簿${includeVideos ? '' : '・不含影片'}）`}
         onPress={() => backup.start(selectedAlbums.map(({ id, title }) => ({ id, title })), { includeVideos })}
         disabled={disabledReason !== null}
       />
@@ -175,8 +150,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   title: { fontSize: 17, fontWeight: '600' },
-  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  toggleLabel: { flex: 1, gap: 2 },
   muted: { color: colors.muted, fontSize: 13 },
   error: { color: colors.danger, fontSize: 13 },
   button: { backgroundColor: colors.primary, paddingVertical: 14, borderRadius: 10, alignItems: 'center', marginTop: 6 },
