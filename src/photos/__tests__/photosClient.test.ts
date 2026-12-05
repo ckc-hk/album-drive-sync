@@ -13,7 +13,7 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 /** 依序回傳預先排好的回應，並記下每次呼叫。 */
-function fakeFetch(responses: Response[]) {
+function fakeFetch(responses: (Response | Error)[]) {
   const calls: Call[] = [];
   const fetchImpl = async (url: string, init: RequestInit = {}) => {
     calls.push({
@@ -24,12 +24,13 @@ function fakeFetch(responses: Response[]) {
     });
     const next = responses.shift();
     if (!next) throw new Error(`沒有準備回應：${url}`);
+    if (next instanceof Error) throw next; // 模擬網路中斷（fetch 直接失敗）
     return next;
   };
   return { calls, fetchImpl };
 }
 
-function client(responses: Response[]) {
+function client(responses: (Response | Error)[]) {
   const fake = fakeFetch(responses);
   const sleeps: number[] = [];
   const photos = createPhotosClient(async () => 'token-1', {
@@ -183,6 +184,24 @@ describe('createPhotosClient', () => {
     await photos.createAlbum('A');
 
     expect(onRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('網路中斷（fetch 失敗）時等一下重試，連 batchCreate 也重試', async () => {
+    const { photos, calls, sleeps } = client([
+      new TypeError('The network connection was lost.'),
+      jsonResponse(200, { newMediaItemResults: [{ uploadToken: 't1', status: { code: 0 }, mediaItem: { id: 'm1' } }] }),
+    ]);
+    const results = await photos.batchCreate('album-1', [{ uploadToken: 't1', fileName: 'a.jpg' }]);
+    expect(results).toEqual([{ ok: true, mediaItemId: 'm1' }]);
+    expect(calls).toHaveLength(2);
+    expect(sleeps).toHaveLength(1);
+  });
+
+  it('網路一直中斷，重試用完就拋出原本的錯誤', async () => {
+    const lost = new TypeError('The network connection was lost.');
+    const { photos, sleeps } = client([lost, lost, lost]);
+    await expect(photos.getAlbum('a')).rejects.toBe(lost);
+    expect(sleeps).toHaveLength(2);
   });
 
   it('4xx（429 以外）不重試', async () => {

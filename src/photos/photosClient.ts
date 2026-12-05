@@ -13,6 +13,8 @@ export const BATCH_CREATE_MAX_ITEMS = 50;
 /** 官方建議：429 時至少等 30 秒再重試 */
 const RATE_LIMIT_DELAY_MS = 30_000;
 const SERVER_ERROR_DELAY_MS = 2_000;
+/** 網路中斷（例如切到背景時連線被系統切斷）後等多久再試 */
+const NETWORK_ERROR_DELAY_MS = 5_000;
 const MAX_ATTEMPTS = 3;
 
 export class PhotosApiError extends Error {
@@ -78,26 +80,40 @@ export function createPhotosClient(getAccessToken: GetAccessToken, options: Phot
   const fetchImpl: FetchLike = options.fetch ?? ((url, init) => fetch(url, init));
   const sleep = options.sleep ?? abortableSleep;
 
-  /** 送出請求；429／5xx 依官方建議等待後重試，其他錯誤直接拋出。 */
-  // retryServerErrors=false：非冪等的請求（batchCreate）遇到 5xx 可能其實已成功，不重送
+  const wait = (ms: number) => sleep(ms, options.signal);
+
+  /**
+   * 送出請求；429／5xx 依官方建議等待後重試，網路中斷也等一下重試，其他錯誤直接拋出。
+   * retryServerErrors=false：非冪等的請求（batchCreate）遇到 5xx 可能其實已成功，不重送。
+   * 網路中斷則一律重試：batchCreate 若其實已成功，重送同一個 upload token 只會讓該項目回報失敗，
+   * 下次重傳時 Google 對相同檔案只留一份，不會重複。
+   */
   async function send(url: string, init: RequestInit = {}, retryServerErrors = true): Promise<Response> {
     for (let attempt = 1; ; attempt += 1) {
       const token = await getAccessToken();
       options.onRequest?.();
-      const response = await fetchImpl(url, {
-        ...init,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json; charset=UTF-8',
-          ...(init.headers ?? {}),
-        },
-      });
+      let response: Response;
+      try {
+        response = await fetchImpl(url, {
+          ...init,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json; charset=UTF-8',
+            ...(init.headers ?? {}),
+          },
+        });
+      } catch (error) {
+        if (attempt >= MAX_ATTEMPTS) throw error;
+        console.warn(`[photos] 網路錯誤，${NETWORK_ERROR_DELAY_MS / 1000} 秒後重試`, url, error);
+        await wait(NETWORK_ERROR_DELAY_MS);
+        continue;
+      }
       if (response.ok) return response;
 
       const delay = retryDelayMs(response.status, attempt, retryServerErrors);
       if (delay !== null) {
         console.warn(`[photos] ${response.status}，${delay / 1000} 秒後重試`, url);
-        await sleep(delay, options.signal);
+        await wait(delay);
         continue;
       }
       const body = await response.text();

@@ -1,7 +1,9 @@
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import type { AlbumSummary } from '../albums/albumSelection';
 import type { BackupProgress } from '../backup/backupRunner';
+import { retryText } from '../backup/retryText';
 import type { useBackup } from '../backup/useBackup';
 import { Text } from './ThemedText';
 import { type Colors, useThemedStyles } from './theme';
@@ -34,6 +36,22 @@ function progressText(progress: BackupProgress | null): string {
   return `${album}：${progress.albumDone}/${progress.albumPending}${bytesText(progress)}`;
 }
 
+/** 有 retryAt 時每秒更新一次目前時間（倒數用） */
+function useRetryCountdown(retryAt: number | null): string | null {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (retryAt === null) return undefined;
+    const tick = () => setNow(Date.now());
+    const first = setTimeout(tick, 0); // 馬上更新一次，不等一秒
+    const timer = setInterval(tick, 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [retryAt]);
+  return retryAt === null ? null : retryText(retryAt, now);
+}
+
 /** 畫面底部：開始備份、進度、取消、結果。 */
 export function BackupPanel({
   backup,
@@ -44,6 +62,7 @@ export function BackupPanel({
 }: Props) {
   const styles = useThemedStyles(createStyles);
   const { state } = backup;
+  const retry = useRetryCountdown(state.kind === 'running' ? state.retryAt : null);
 
   if (state.kind === 'running') {
     const p = state.progress;
@@ -51,6 +70,7 @@ export function BackupPanel({
       <View style={styles.panel}>
         <Text style={styles.title}>{state.cancelling ? '正在停止…' : '備份中'}</Text>
         <Text>{progressText(p)}</Text>
+        {retry && !state.cancelling && <Text style={styles.warning}>{retry}</Text>}
         {p && (
           <Text style={styles.muted}>
             已上傳 {p.uploaded} 個・先前已備份 {p.alreadyBackedUp} 個{p.failed > 0 ? `・失敗 ${p.failed} 個` : ''}
@@ -156,6 +176,7 @@ const createStyles = (colors: Colors) =>
     title: { fontSize: 17, fontWeight: '600' },
     muted: { color: colors.muted, fontSize: 13 },
     error: { color: colors.danger, fontSize: 13 },
+    warning: { color: colors.muted, fontSize: 13, fontWeight: '600' },
     button: { backgroundColor: colors.primary, paddingVertical: 14, borderRadius: 10, alignItems: 'center', marginTop: 6 },
     buttonSecondary: { backgroundColor: colors.pressed },
     buttonDim: { opacity: 0.5 },
