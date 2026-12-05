@@ -1,9 +1,10 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import type { AlbumSummary } from '../albums/albumSelection';
 import type { BackupProgress } from '../backup/backupRunner';
 import type { useBackup } from '../backup/useBackup';
-import { colors } from './theme';
+import { Text } from './ThemedText';
+import { type Colors, useThemedStyles } from './theme';
 
 type Props = {
   backup: ReturnType<typeof useBackup>;
@@ -41,6 +42,7 @@ export function BackupPanel({
   photosAccess,
   includeVideos,
 }: Props) {
+  const styles = useThemedStyles(createStyles);
   const { state } = backup;
 
   if (state.kind === 'running') {
@@ -124,6 +126,7 @@ function Button({
   disabled?: boolean;
   kind?: 'primary' | 'secondary';
 }) {
+  const styles = useThemedStyles(createStyles);
   return (
     <Pressable
       onPress={onPress}
@@ -139,22 +142,23 @@ function Button({
   );
 }
 
-const styles = StyleSheet.create({
-  panel: {
-    gap: 6,
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 32,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    backgroundColor: colors.background,
-  },
-  title: { fontSize: 17, fontWeight: '600' },
-  muted: { color: colors.muted, fontSize: 13 },
-  error: { color: colors.danger, fontSize: 13 },
-  button: { backgroundColor: colors.primary, paddingVertical: 14, borderRadius: 10, alignItems: 'center', marginTop: 6 },
-  buttonSecondary: { backgroundColor: colors.pressed },
-  buttonDim: { opacity: 0.5 },
-  buttonText: { color: '#fff', fontSize: 17, fontWeight: '600' },
-  buttonTextSecondary: { color: colors.primary },
-});
+const createStyles = (colors: Colors) =>
+  StyleSheet.create({
+    panel: {
+      gap: 6,
+      paddingHorizontal: 20,
+      paddingTop: 12,
+      paddingBottom: 32,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+      backgroundColor: colors.background,
+    },
+    title: { fontSize: 17, fontWeight: '600' },
+    muted: { color: colors.muted, fontSize: 13 },
+    error: { color: colors.danger, fontSize: 13 },
+    button: { backgroundColor: colors.primary, paddingVertical: 14, borderRadius: 10, alignItems: 'center', marginTop: 6 },
+    buttonSecondary: { backgroundColor: colors.pressed },
+    buttonDim: { opacity: 0.5 },
+    buttonText: { color: colors.onPrimary, fontSize: 17, fontWeight: '600' },
+    buttonTextSecondary: { color: colors.primary },
+  });

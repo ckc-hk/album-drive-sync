@@ -1,11 +1,12 @@
 import { Image } from 'expo-image';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, SectionList, StyleSheet, View } from 'react-native';
 
 import { useAlbumCover } from '../albums/albumCover';
 import type { AlbumSummary } from '../albums/albumSelection';
 import type { useAlbumSelection } from '../albums/useAlbumSelection';
-import { colors } from './theme';
+import { Text } from './ThemedText';
+import { type Colors, useThemedStyles } from './theme';
 
 type AlbumSelectionState = ReturnType<typeof useAlbumSelection>;
 
@@ -19,6 +20,7 @@ type AlbumSection = {
 
 /** locked：備份進行中時不能改勾選 */
 export function AlbumListScreen({ state, locked }: { state: AlbumSelectionState; locked?: boolean }) {
+  const styles = useThemedStyles(createStyles);
   const [datedExpanded, setDatedExpanded] = useState(false);
 
   if (state.access === 'loading') {
@@ -132,6 +134,7 @@ function AlbumRow({
   coverVersion: number;
   onToggle: () => void;
 }) {
+  const styles = useThemedStyles(createStyles);
   const coverUri = useAlbumCover(album.id, coverVersion);
   return (
     <Pressable
@@ -158,6 +161,7 @@ function AlbumRow({
 }
 
 function Notice({ text, action, onPress }: { text: string; action: string; onPress: () => void }) {
+  const styles = useThemedStyles(createStyles);
   return (
     <View style={styles.notice}>
       <Text style={styles.noticeText}>{text}</Text>
@@ -169,6 +173,7 @@ function Notice({ text, action, onPress }: { text: string; action: string; onPre
 }
 
 function Banner({ text, action, onPress }: { text: string; action?: string; onPress?: () => void }) {
+  const styles = useThemedStyles(createStyles);
   return (
     <View style={styles.banner}>
       <Text style={styles.bannerText}>{text}</Text>
@@ -181,52 +186,53 @@ function Banner({ text, action, onPress }: { text: string; action?: string; onPr
   );
 }
 
-const styles = StyleSheet.create({
-  center: { flex: 1 },
-  listContent: { paddingBottom: 40 },
-  header: { gap: 8, paddingHorizontal: 20, paddingBottom: 8 },
-  summary: { fontSize: 15, color: colors.muted },
-  error: { color: colors.danger },
-  empty: { textAlign: 'center', color: colors.muted, marginTop: 40 },
-  sectionTitle: {
-    backgroundColor: colors.background,
-    paddingHorizontal: 20,
-    paddingTop: 16,
-    paddingBottom: 6,
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.muted,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 20,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  rowPressed: { backgroundColor: colors.pressed },
-  checkbox: {
-    width: 24,
-    height: 24,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkboxOn: { backgroundColor: colors.primary, borderColor: colors.primary },
-  checkmark: { color: '#fff', fontWeight: '700' },
-  thumb: { width: THUMB_SIZE, height: THUMB_SIZE, borderRadius: 6 },
-  thumbEmpty: { backgroundColor: colors.pressed },
-  rowTitle: { flex: 1, fontSize: 16 },
-  rowCount: { color: colors.muted, fontVariant: ['tabular-nums'] },
-  notice: { flex: 1, justifyContent: 'center', padding: 24, gap: 16 },
-  noticeText: { fontSize: 16, lineHeight: 24 },
-  primaryButton: { backgroundColor: colors.primary, paddingVertical: 12, borderRadius: 8, alignItems: 'center' },
-  primaryButtonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  banner: { backgroundColor: colors.warningBg, borderRadius: 8, padding: 12, gap: 6 },
-  bannerText: { lineHeight: 20 },
-  bannerAction: { color: colors.primary, fontWeight: '600' },
-});
+const createStyles = (colors: Colors) =>
+  StyleSheet.create({
+    center: { flex: 1 },
+    listContent: { paddingBottom: 40 },
+    header: { gap: 8, paddingHorizontal: 20, paddingBottom: 8 },
+    summary: { fontSize: 15, color: colors.muted },
+    error: { color: colors.danger },
+    empty: { textAlign: 'center', color: colors.muted, marginTop: 40 },
+    sectionTitle: {
+      backgroundColor: colors.background,
+      paddingHorizontal: 20,
+      paddingTop: 16,
+      paddingBottom: 6,
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.muted,
+    },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingHorizontal: 20,
+      paddingVertical: 8,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.border,
+    },
+    rowPressed: { backgroundColor: colors.pressed },
+    checkbox: {
+      width: 24,
+      height: 24,
+      borderRadius: 6,
+      borderWidth: 2,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    checkboxOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+    checkmark: { color: colors.onPrimary, fontWeight: '700' },
+    thumb: { width: THUMB_SIZE, height: THUMB_SIZE, borderRadius: 6 },
+    thumbEmpty: { backgroundColor: colors.pressed },
+    rowTitle: { flex: 1, fontSize: 16 },
+    rowCount: { color: colors.muted, fontVariant: ['tabular-nums'] },
+    notice: { flex: 1, justifyContent: 'center', padding: 24, gap: 16 },
+    noticeText: { fontSize: 16, lineHeight: 24 },
+    primaryButton: { backgroundColor: colors.primary, paddingVertical: 12, borderRadius: 8, alignItems: 'center' },
+    primaryButtonText: { color: colors.onPrimary, fontSize: 16, fontWeight: '600' },
+    banner: { backgroundColor: colors.warningBg, borderRadius: 8, padding: 12, gap: 6 },
+    bannerText: { lineHeight: 20 },
+    bannerAction: { color: colors.primary, fontWeight: '600' },
+  });

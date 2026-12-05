@@ -38,6 +38,7 @@ iPhone App，使用 **Expo（React Native）+ TypeScript**。開發機是 Window
 1. **純介面**：可以用 iPhone 上的 Expo Go 掃 QR code 預覽。
 2. **凡是牽涉相簿、相機、其他原生權限的功能，一律在 dev build 上測**：Expo Go 無法套用本專案 `app.json` 的權限設定（`Info.plist` 只有重新編譯才會生效，見 Expo Permissions 指南），讀相簿的行為也和正式 App 不同。
    - 跑 workflow 選 `dev` → `gh release download <tag> --dir dist` → 使用者用 Sideloadly 安裝一次 → `npx expo start` → App 連回 Metro 即時更新。
+   - Metro 也可以從 Claude 桌面 App 的預覽按鈕啟動（`.claude/launch.json` 的 `metro`，port 8081）：預覽窗格本身沒有畫面可看（App 跑在 iPhone 上），用處是在背景跑 Metro，Claude 能用 `preview_logs` 直接讀 `[…]` 記錄，不必請使用者貼終端機輸出。
    - 只有新增或升級原生套件、修改 `app.json` 的 plugins／權限時，才需要重跑 CI。
 3. 要給自己日常用、或離線使用時，跑 `release`。
 

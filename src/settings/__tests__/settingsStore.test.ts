@@ -30,4 +30,12 @@ describe('settingsStore', () => {
     await store.setBoolean('includeVideos', true);
     expect(await store.getBoolean('includeVideos', false)).toBe(true);
   });
+
+  it('文字設定：沒存過為 null，存了讀回', async () => {
+    const store = createSqliteSettingsStore(fakeDb());
+
+    expect(await store.getString('appearance')).toBeNull();
+    await store.setString('appearance', 'dark');
+    expect(await store.getString('appearance')).toBe('dark');
+  });
 });
