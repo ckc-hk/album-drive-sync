@@ -2,14 +2,17 @@
 //
 // 每個 iPhone 相簿：
 //   1. 找回對應的 Google 相簿（本機對應紀錄 → App 先前建的唯一同名相簿 → 新建）
-//   2. 讀出照片清單，用本機紀錄算出還沒備份的照片
-//   3. 上次已上傳、但沒來得及放進相簿的照片（upload token 存在本機），先放進相簿
-//   4. 分批：前景逐張複製到暫存 → 整批交給 iOS 背景上傳換回 upload token（暫時失敗自動重試一次）
-//      → token 先存本機 → 回到前景後用 batchCreate 把這批放進 Google 相簿
+//   2. 讀出清單，列出要備份的項目（照片、影片、Live Photo 的短片，見 backupItems），
+//      用本機紀錄算出還沒備份的項目（以項目 key 記錄）
+//   3. 上次已上傳、但沒來得及放進相簿的項目（upload token 存在本機），先放進相簿
+//   4. 分批（張數或總大小到上限就送出）：前景逐個複製到暫存 → 整批交給 iOS 背景上傳換回 upload token
+//      （暫時失敗自動重試一次）→ token 先存本機 → 回到前景後用 batchCreate 把這批放進 Google 相簿
 // App 切到背景時，已交出的那一批檔案由系統繼續傳完；回到前景後放進相簿並接著下一批。
+// 按停止會取消傳到一半的檔案；已傳完的照樣放進相簿。
 
 import { BATCH_CREATE_MAX_ITEMS, type PhotosClient, isQuotaError } from '../photos/photosClient';
 import { isAbortedError } from '../shared/sleep';
+import { type AssetInfoLike, type BackupItem, buildBackupItems, shouldFlushBatch } from './backupItems';
 import {
   chunk,
   findReusableAlbum,
@@ -21,18 +24,35 @@ import {
 import type { BackupRecords, PendingUpload } from './backupRecords';
 
 export type PreparedAsset = {
+  /** 項目 key（見 BackupItem.key；Live Photo 短片為 assetId#live） */
   readonly assetId: string;
   /** 暫存資料夾裡的檔案（file://） */
   readonly localUri: string;
   readonly name: string;
   readonly mimeType: string;
+  /** 檔案大小（bytes） */
+  readonly size: number;
   /** 刪掉暫存檔；上傳結束後一律呼叫 */
   readonly cleanup: () => void;
 };
 
+export type UploadOptions = {
+  /** 按停止時取消上傳 */
+  readonly signal?: AbortSignal;
+  /** 已送出的 bytes */
+  readonly onProgress?: (bytesSent: number) => void;
+};
+
 export type BackupDeps = {
-  /** 一批同時交給 iOS 背景上傳的張數 */
+  /** 一批同時交給 iOS 背景上傳的張數上限 */
   readonly batchSize: number;
+  /** 一批的總大小上限（bytes）：大影片不必湊滿張數，也限制暫存空間 */
+  readonly maxBatchBytes: number;
+  /** 一般影片是否備份（Live Photo 的短片一律備份） */
+  readonly includeVideos: boolean;
+  /** 裝置剩餘空間（bytes）；低於 minFreeBytes 時先送出手上這批，仍不足就停止 */
+  readonly freeDiskBytes: () => number;
+  readonly minFreeBytes: number;
   readonly getAccessToken: () => Promise<string>;
   /** 毫秒；判斷存下來的 upload token 是否過期 */
   readonly now: () => number;
@@ -40,15 +60,14 @@ export type BackupDeps = {
   readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly photos: Pick<PhotosClient, 'createAlbum' | 'getAlbum' | 'listAlbums' | 'batchCreate'>;
   readonly media: {
-    /** onListed：讀完時回報張數 */
-    listImageAssetIds(albumId: string, onListed?: (count: number) => void): Promise<readonly string[]>;
-    /** 相簿裡全部項目數（含影片），用來算出沒備份的影片數 */
-    countAssets(albumId: string): Promise<number>;
-    prepare(assetId: string): Promise<PreparedAsset>;
+    /** 相簿裡所有項目的 metadata；onListed：讀完時回報數量 */
+    listAssets(albumId: string, onListed?: (count: number) => void): Promise<readonly AssetInfoLike[]>;
+    /** 把項目複製到暫存資料夾 */
+    prepare(item: BackupItem): Promise<PreparedAsset>;
   };
   readonly uploader: {
     /** 上傳檔案內容，回傳 upload token（有效一天） */
-    upload(prepared: PreparedAsset, accessToken: string): Promise<{ uploadToken: string }>;
+    upload(prepared: PreparedAsset, accessToken: string, options?: UploadOptions): Promise<{ uploadToken: string }>;
   };
   readonly records: Pick<
     BackupRecords,
@@ -69,12 +88,15 @@ export type BackupProgress = {
   readonly albumTitle: string;
   readonly albumIndex: number;
   readonly albumCount: number;
-  /** 已讀到的照片張數（讀完清單後才有） */
+  /** 已讀到的項目數（讀完清單後才有） */
   readonly albumListed: number;
-  /** 這個相簿這次要上傳的張數（已備份的不算） */
+  /** 這個相簿這次要上傳的項目數（已備份的不算） */
   readonly albumPending: number;
-  /** 這個相簿這次已處理（成功或失敗）的張數 */
+  /** 這個相簿這次已處理（成功或失敗）的項目數 */
   readonly albumDone: number;
+  /** 上傳中這一批已送出／總共的 bytes（沒在上傳時為 0） */
+  readonly batchBytesSent: number;
+  readonly batchBytesTotal: number;
   readonly uploaded: number;
   readonly failed: number;
   readonly alreadyBackedUp: number;
@@ -82,7 +104,7 @@ export type BackupProgress = {
 
 export type BackupFailure = {
   readonly albumTitle: string;
-  /** null = 整個相簿失敗（例如相簿被刪除、讀不到清單） */
+  /** 項目 key；null = 整個相簿失敗（例如相簿被刪除、讀不到清單） */
   readonly assetId: string | null;
   readonly message: string;
 };
@@ -92,9 +114,9 @@ export type BackupSummary = {
   readonly alreadyBackedUp: number;
   readonly failed: readonly BackupFailure[];
   readonly cancelled: boolean;
-  /** 相簿裡沒備份的影片數（第一版只備份照片） */
+  /** 沒備份的一般影片數（關閉「包含影片」時） */
   readonly skippedVideos: number;
-  /** 非 null：備份被迫提前結束（例如超過 Google 每日配額） */
+  /** 非 null：備份被迫提前結束（例如超過 Google 每日配額、儲存空間不足） */
   readonly stoppedReason: string | null;
 };
 
@@ -103,11 +125,14 @@ export type RunOptions = {
   readonly onProgress?: (progress: BackupProgress) => void;
 };
 
-/** 照片檔案上傳最多試幾次（含第一次） */
+/** 檔案上傳最多試幾次（含第一次） */
 const UPLOAD_ATTEMPTS = 2;
+/** 上傳進度最多每隔多久回報一次 */
+const PROGRESS_INTERVAL_MS = 500;
 
 const QUOTA_STOP_REASON =
-  'Google 相簿暫時拒絕上傳（每日配額或頻率上限）。已完成的照片都保留了；稍後（若是每日上限則明天）再按開始會接著備份。';
+  'Google 相簿暫時拒絕上傳（每日配額或頻率上限）。已完成的項目都保留了；稍後（若是每日上限則明天）再按開始會接著備份。';
+const DISK_STOP_REASON = 'iPhone 儲存空間不足（上傳前要先複製一份到暫存）。清出空間後再按開始會接著備份。';
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -131,6 +156,8 @@ type AlbumTracker = {
   readonly fail: (assetId: string, error: unknown) => void;
   readonly succeed: () => void;
   readonly report: (phase: BackupProgress['phase']) => void;
+  /** 上傳中這一批的 bytes 進度 */
+  readonly setBatchBytes: (sent: number, total: number) => void;
 };
 
 const shouldStop = (ctx: RunContext) => ctx.stoppedReason !== null || (ctx.options.signal?.aborted ?? false);
@@ -178,27 +205,28 @@ async function loadSavedUploads(
   return usable;
 }
 
-/** 前景逐張複製到暫存；失敗的記下來。按停止時不再準備新的，已準備好的照樣回傳。 */
-async function prepareBatch(
-  assetIds: readonly string[],
-  ctx: RunContext,
-  tracker: AlbumTracker,
-): Promise<PreparedAsset[]> {
-  const ready: PreparedAsset[] = [];
-  for (const assetId of assetIds) {
-    if (ctx.options.signal?.aborted) break;
-    try {
-      ready.push(await ctx.deps.media.prepare(assetId));
-    } catch (error) {
-      tracker.fail(assetId, error);
-    }
+/** 複製到暫存；失敗時記下來並回傳 null。 */
+async function prepareItem(item: BackupItem, ctx: RunContext, tracker: AlbumTracker): Promise<PreparedAsset | null> {
+  try {
+    return await ctx.deps.media.prepare(item);
+  } catch (error) {
+    tracker.fail(item.key, error);
+    return null;
   }
-  return ready;
+}
+
+function hasFreeSpace(ctx: RunContext): boolean {
+  try {
+    return ctx.deps.freeDiskBytes() >= ctx.deps.minFreeBytes;
+  } catch (error) {
+    console.warn('[backup] freeDiskBytes failed', error);
+    return true; // 讀不到就照常進行，複製失敗時會記在該項目
+  }
 }
 
 /**
- * 整批同時交給系統背景上傳（不傳取消訊號：交出的這一批讓它傳完）。
- * 暫時性失敗（網路、5xx、429）等一下再試一次；回傳成功的，暫存檔一律清掉。
+ * 整批同時交給系統背景上傳。暫時性失敗（網路、5xx、429）等一下再試一次；
+ * 按停止時取消傳到一半的（不算失敗）。回傳成功的，暫存檔一律清掉。
  */
 async function uploadBatch(
   ready: readonly PreparedAsset[],
@@ -206,13 +234,33 @@ async function uploadBatch(
   tracker: AlbumTracker,
 ): Promise<PendingUpload[]> {
   const succeeded: PendingUpload[] = [];
+  const { signal } = ctx.options;
+  const total = ready.reduce((sum, prepared) => sum + prepared.size, 0);
+  const sent = new Map<string, number>();
+  let lastReport = Number.NEGATIVE_INFINITY;
+  const onBytes = (key: string, bytes: number) => {
+    sent.set(key, bytes);
+    const now = ctx.deps.now();
+    if (now - lastReport < PROGRESS_INTERVAL_MS) return;
+    lastReport = now;
+    tracker.setBatchBytes([...sent.values()].reduce((sum, value) => sum + value, 0), total);
+    tracker.report('uploading');
+  };
+  tracker.setBatchBytes(0, total);
   try {
     let attemptList: readonly PreparedAsset[] = ready;
-    for (let attempt = 1; attemptList.length > 0; attempt += 1) {
+    for (let attempt = 1; attemptList.length > 0 && !signal?.aborted; attempt += 1) {
       let results: PromiseSettledResult<{ uploadToken: string }>[];
       try {
         const accessToken = await ctx.deps.getAccessToken();
-        results = await Promise.allSettled(attemptList.map((prepared) => ctx.deps.uploader.upload(prepared, accessToken)));
+        results = await Promise.allSettled(
+          attemptList.map((prepared) =>
+            ctx.deps.uploader.upload(prepared, accessToken, {
+              signal,
+              onProgress: (bytes) => onBytes(prepared.assetId, bytes),
+            }),
+          ),
+        );
       } catch (error) {
         // 第一輪就失敗（例如登入過期）：整個相簿失敗。重試輪才失敗：保住第一輪已上傳的 token
         if (attempt === 1) throw error;
@@ -233,6 +281,7 @@ async function uploadBatch(
           });
           return;
         }
+        if (signal?.aborted) return; // 按了停止而取消：下次再傳，不算失敗
         const retryDelay = uploadRetryDelayMs(result.reason);
         if (attempt < UPLOAD_ATTEMPTS && retryDelay !== null) {
           retry.push(prepared);
@@ -257,6 +306,7 @@ async function uploadBatch(
     }
   } finally {
     ready.forEach((prepared) => prepared.cleanup());
+    tracker.setBatchBytes(0, 0);
   }
   return succeeded;
 }
@@ -319,16 +369,22 @@ async function backUpAlbum(album: AlbumToBackUp, albumIndex: number, albumCount:
   let albumListed = 0;
   let albumPending = 0;
   let albumDone = 0;
+  let batchBytesSent = 0;
+  let batchBytesTotal = 0;
   const tracker: AlbumTracker = {
     albumId: album.id,
-    fail: (assetId, error) => {
-      console.warn('[backup] asset failed', album.title, assetId, error);
-      ctx.failed.push({ albumTitle: album.title, assetId, message: errorMessage(error) });
+    fail: (key, error) => {
+      console.warn('[backup] item failed', album.title, key, error);
+      ctx.failed.push({ albumTitle: album.title, assetId: key, message: errorMessage(error) });
       albumDone += 1;
     },
     succeed: () => {
       ctx.uploaded += 1;
       albumDone += 1;
+    },
+    setBatchBytes: (sent, total) => {
+      batchBytesSent = sent;
+      batchBytesTotal = total;
     },
     report: (phase) =>
       ctx.options.onProgress?.({
@@ -339,6 +395,8 @@ async function backUpAlbum(album: AlbumToBackUp, albumIndex: number, albumCount:
         albumListed,
         albumPending,
         albumDone,
+        batchBytesSent,
+        batchBytesTotal,
         uploaded: ctx.uploaded,
         failed: ctx.failed.length,
         alreadyBackedUp: ctx.alreadyBackedUp,
@@ -347,39 +405,73 @@ async function backUpAlbum(album: AlbumToBackUp, albumIndex: number, albumCount:
 
   const photosAlbumId = await resolvePhotosAlbum(album, ctx);
   tracker.report('listing');
-  const allIds = await deps.media.listImageAssetIds(album.id, (count) => {
+  const assets = await deps.media.listAssets(album.id, (count) => {
     albumListed = count;
     tracker.report('listing');
   });
-  albumListed = allIds.length;
-  const total = await deps.media.countAssets(album.id).catch((error: unknown) => {
-    console.warn('[backup] countAssets failed', album.title, error);
-    return allIds.length;
-  });
-  ctx.skippedVideos += Math.max(0, total - allIds.length);
+  const { items, skippedVideos } = buildBackupItems(assets, deps.includeVideos);
+  albumListed = items.length;
+  ctx.skippedVideos += skippedVideos;
 
-  const pending = pendingAssetIds(allIds, await deps.records.uploadedAssetIds(album.id));
-  albumPending = pending.length;
-  ctx.alreadyBackedUp += allIds.length - pending.length;
+  const pendingKeys = pendingAssetIds(
+    items.map((item) => item.key),
+    await deps.records.uploadedAssetIds(album.id),
+  );
+  albumPending = pendingKeys.length;
+  ctx.alreadyBackedUp += items.length - pendingKeys.length;
   tracker.report('preparing');
 
-  const saved = await loadSavedUploads(album.id, new Set(pending), ctx);
+  const saved = await loadSavedUploads(album.id, new Set(pendingKeys), ctx);
   if (saved.length > 0) {
-    console.log(`[backup] ${album.title}：先放進相簿 ${saved.length} 張上次已上傳的照片`);
+    console.log(`[backup] ${album.title}：先放進相簿 ${saved.length} 個上次已上傳的項目`);
     await addToAlbum(photosAlbumId, saved, ctx, tracker);
   }
 
-  const savedIds = new Set(saved.map((item) => item.assetId));
-  const toUpload = pending.filter((id) => !savedIds.has(id));
-  for (const batch of chunk(toUpload, deps.batchSize)) {
-    if (shouldStop(ctx)) return;
-    const ready = await prepareBatch(batch, ctx, tracker);
+  const skip = new Set(saved.map((item) => item.assetId));
+  const pendingSet = new Set(pendingKeys);
+  const toUpload = items.filter((item) => pendingSet.has(item.key) && !skip.has(item.key));
+  await uploadItems(toUpload, photosAlbumId, ctx, tracker);
+  tracker.report('done');
+}
+
+/** 逐個準備、湊滿一批（張數或大小）就上傳並放進相簿。 */
+async function uploadItems(
+  toUpload: readonly BackupItem[],
+  photosAlbumId: string,
+  ctx: RunContext,
+  tracker: AlbumTracker,
+) {
+  const { deps } = ctx;
+  let batch: PreparedAsset[] = [];
+  const batchBytes = () => batch.reduce((sum, prepared) => sum + prepared.size, 0);
+  const flush = async () => {
+    if (batch.length === 0) return;
+    const ready = batch;
+    batch = [];
     tracker.report('uploading');
     const uploaded = await uploadBatch(ready, ctx, tracker);
-    await savePending(album.id, uploaded, ctx);
+    await savePending(tracker.albumId, uploaded, ctx);
     await addToAlbum(photosAlbumId, uploaded, ctx, tracker);
+    tracker.report('preparing');
+  };
+
+  for (const item of toUpload) {
+    if (shouldStop(ctx)) break;
+    if (!hasFreeSpace(ctx)) {
+      await flush(); // 送出後暫存檔會清掉
+      if (!hasFreeSpace(ctx)) {
+        ctx.stoppedReason ??= DISK_STOP_REASON;
+        break;
+      }
+    }
+    const prepared = await prepareItem(item, ctx, tracker);
+    if (!prepared) continue;
+    batch.push(prepared);
+    if (shouldFlushBatch({ count: batch.length, bytes: batchBytes() }, { maxCount: deps.batchSize, maxBytes: deps.maxBatchBytes })) {
+      await flush();
+    }
   }
-  tracker.report('done');
+  await flush(); // 按了停止時 uploadBatch 不會再上傳，只清暫存檔
 }
 
 /** 寫入失敗只記警告：下次會重傳，但 Google 相簿對相同檔案只會留一份。 */

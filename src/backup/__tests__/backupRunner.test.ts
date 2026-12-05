@@ -1,5 +1,6 @@
 import { PhotosApiError } from '../../photos/photosClient';
 import { AbortedError } from '../../shared/sleep';
+import type { AssetInfoLike } from '../backupItems';
 import type { PendingUpload } from '../backupRecords';
 import { type BackupDeps, type BackupProgress, type PreparedAsset, runBackup } from '../backupRunner';
 
@@ -7,9 +8,14 @@ type FakeAlbum = { id: string; title: string; items: string[] };
 
 /** 記憶體裡的假 Google 相簿 + 假 iPhone 相簿 + 假上傳 + 假本機紀錄。 */
 function createFakes(options: {
+  /** 相簿裡的照片 id（依拍攝時間） */
   albumAssets: Record<string, string[]>;
-  /** 相簿裡照片以外（影片）的數量 */
-  albumVideos?: Record<string, number>;
+  /** 相簿裡的影片 id（拍攝時間在照片之後） */
+  albumVideos?: Record<string, string[]>;
+  /** 是 Live Photo 的照片 id */
+  livePhotos?: string[];
+  /** 項目 key → 檔案大小（預設 1） */
+  sizes?: Record<string, number>;
   failPrepare?: string[];
   failUpload?: string[];
   /** 第一次上傳失敗（網路錯誤），重試就成功 */
@@ -30,8 +36,21 @@ function createFakes(options: {
   const failedOnce = new Set<string>();
   const clock = { now: 1_000_000 };
 
+  const listAssets = (albumId: string): AssetInfoLike[] => [
+    ...(options.albumAssets[albumId] ?? []).map((id) => ({
+      id,
+      mediaType: 'image',
+      isLivePhoto: options.livePhotos?.includes(id) ?? false,
+    })),
+    ...(options.albumVideos?.[albumId] ?? []).map((id) => ({ id, mediaType: 'video', isLivePhoto: false })),
+  ].map((asset, index) => ({ ...asset, creationTime: index }));
+
   const deps: BackupDeps = {
     batchSize: 2,
+    maxBatchBytes: 1000,
+    includeVideos: true,
+    freeDiskBytes: () => Number.MAX_SAFE_INTEGER,
+    minFreeBytes: 0,
     getAccessToken: async () => 'token',
     now: () => clock.now,
     sleep: async (ms) => {
@@ -62,22 +81,22 @@ function createFakes(options: {
       },
     },
     media: {
-      async listImageAssetIds(albumId, onListed) {
-        const ids = options.albumAssets[albumId] ?? [];
-        onListed?.(ids.length);
-        return ids;
+      async listAssets(albumId, onListed) {
+        const assets = listAssets(albumId);
+        onListed?.(assets.length);
+        return assets;
       },
-      async countAssets(albumId) {
-        return (options.albumAssets[albumId]?.length ?? 0) + (options.albumVideos?.[albumId] ?? 0);
-      },
-      async prepare(assetId): Promise<PreparedAsset> {
-        if (options.failPrepare?.includes(assetId)) throw new Error(`無法讀取 ${assetId}`);
+      async prepare(item): Promise<PreparedAsset> {
+        const { key } = item;
+        if (options.failPrepare?.includes(key)) throw new Error(`無法讀取 ${key}`);
+        const isVideo = item.kind !== 'photo';
         return {
-          assetId,
-          localUri: `file:///cache/${assetId}.jpg`,
-          name: `${assetId}.jpg`,
-          mimeType: 'image/jpeg',
-          cleanup: () => cleaned.push(assetId),
+          assetId: key,
+          localUri: `file:///cache/${key}`,
+          name: `${item.assetId}.${isVideo ? 'mov' : 'jpg'}`,
+          mimeType: isVideo ? 'video/quicktime' : 'image/jpeg',
+          size: options.sizes?.[key] ?? 1,
+          cleanup: () => cleaned.push(key),
         };
       },
     },
@@ -143,29 +162,128 @@ describe('runBackup', () => {
     ]);
   });
 
-  it('回報相簿裡沒有備份的影片數（第一版只備份照片）', async () => {
-    const fakes = createFakes({ albumAssets: { A: ['a1'], B: ['b1'] }, albumVideos: { A: 2, B: 1 } });
+  it('影片與照片一起依拍攝時間備份', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] }, albumVideos: { A: ['v1'] } });
 
-    const summary = await runBackup([albumA, albumB], fakes.deps);
+    const summary = await runBackup([albumA], fakes.deps);
 
-    expect(summary).toMatchObject({ uploaded: 2, skippedVideos: 3 });
+    expect(summary).toMatchObject({ uploaded: 2, skippedVideos: 0, failed: [] });
+    expect(fakes.photosAlbums[0].items).toEqual(['a1', 'v1']);
   });
 
-  it('讀不到相簿總數時不影響備份，影片數當 0', async () => {
-    const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+  it('關閉「包含影片」時略過一般影片並回報數量', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'], B: ['b1'] }, albumVideos: { A: ['v1', 'v2'], B: ['v3'] } });
+
+    const summary = await runBackup([albumA, albumB], { ...fakes.deps, includeVideos: false });
+
+    expect(summary).toMatchObject({ uploaded: 2, skippedVideos: 3 });
+    expect(fakes.uploadCalls).toEqual(['a1', 'b1']);
+  });
+
+  it('Live Photo 上傳照片與短片兩個項目，短片以 #live 記錄、不重複上傳', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] }, livePhotos: ['a1'] });
+    const deps = { ...fakes.deps, includeVideos: false };
+
+    const first = await runBackup([albumA], deps);
+    fakes.uploadCalls.length = 0;
+    const second = await runBackup([albumA], deps);
+
+    expect(first).toMatchObject({ uploaded: 3, skippedVideos: 0 });
+    expect(fakes.photosAlbums[0].items).toEqual(['a1', 'a1#live', 'a2']);
+    expect(fakes.uploaded.get('A')).toEqual(new Set(['a1', 'a1#live', 'a2']));
+    expect(second).toMatchObject({ uploaded: 0, alreadyBackedUp: 3 });
+    expect(fakes.uploadCalls).toEqual([]);
+  });
+
+  it('一批的總大小到上限就先送出，不必湊滿張數', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3'] }, sizes: { a1: 600, a2: 600, a3: 10 } });
+
+    const summary = await runBackup([albumA], { ...fakes.deps, batchSize: 10, maxBatchBytes: 1000 });
+
+    expect(summary.uploaded).toBe(3);
+    expect(fakes.batchCreateSizes).toEqual([2, 1]);
+  });
+
+  it('儲存空間不足時先送出手上這批，仍不足就停止並說明原因（其餘不算失敗）', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3'] } });
+    let free = 100;
     const deps: BackupDeps = {
       ...fakes.deps,
+      batchSize: 10,
+      minFreeBytes: 50,
+      freeDiskBytes: () => free,
       media: {
         ...fakes.deps.media,
-        countAssets: async () => {
-          throw new Error('x');
+        prepare: async (item) => {
+          free -= 30; // 複製到暫存後空間變少，上傳完清掉也不會回升（例如其他 App 佔用）
+          return fakes.deps.media.prepare(item);
         },
       },
     };
 
     const summary = await runBackup([albumA], deps);
 
-    expect(summary).toMatchObject({ uploaded: 1, skippedVideos: 0, failed: [] });
+    expect(summary).toMatchObject({ uploaded: 2, failed: [] });
+    expect(summary.stoppedReason).toContain('儲存空間不足');
+    expect(fakes.uploadCalls).toEqual(['a1', 'a2']);
+  });
+
+  it('讀不到剩餘空間時照常備份', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+
+    const summary = await runBackup([albumA], {
+      ...fakes.deps,
+      minFreeBytes: 50,
+      freeDiskBytes: () => {
+        throw new Error('x');
+      },
+    });
+
+    expect(summary).toMatchObject({ uploaded: 1, stoppedReason: null });
+  });
+
+  it('上傳中按停止：取消傳到一半的（不算失敗），已傳完的照樣放進相簿', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
+    const controller = new AbortController();
+    const upload = fakes.deps.uploader.upload;
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      uploader: {
+        upload: async (prepared, token, options) => {
+          if (prepared.assetId === 'a1') return upload(prepared, token, options);
+          controller.abort();
+          expect(options?.signal?.aborted).toBe(true);
+          throw new Error('AbortError');
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA], deps, { signal: controller.signal });
+
+    expect(summary).toMatchObject({ cancelled: true, uploaded: 1, failed: [] });
+    expect(fakes.photosAlbums[0].items).toEqual(['a1']);
+    expect(fakes.cleaned.sort()).toEqual(['a1', 'a2']);
+  });
+
+  it('上傳時回報這一批的 bytes 進度', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] }, sizes: { a1: 400 } });
+    const progress: BackupProgress[] = [];
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      uploader: {
+        upload: async (prepared, token, options) => {
+          options?.onProgress?.(200);
+          return fakes.deps.uploader.upload(prepared, token, options);
+        },
+      },
+    };
+
+    await runBackup([albumA], deps, { onProgress: (p) => progress.push(p) });
+
+    expect(progress).toContainEqual(
+      expect.objectContaining({ phase: 'uploading', batchBytesSent: 200, batchBytesTotal: 400 }),
+    );
+    expect(progress.at(-1)).toMatchObject({ phase: 'done', batchBytesSent: 0, batchBytesTotal: 0 });
   });
 
   it('再跑一次時不重複上傳，也不重建相簿', async () => {
@@ -187,7 +305,10 @@ describe('runBackup', () => {
 
     const summary = await runBackup([albumA], {
       ...fakes.deps,
-      media: { ...fakes.deps.media, listImageAssetIds: async () => ['a1', 'a2'] },
+      media: {
+        ...fakes.deps.media,
+        listAssets: async () => ['a1', 'a2'].map((id, index) => ({ id, mediaType: 'image', creationTime: index, isLivePhoto: false })),
+      },
     });
 
     expect(summary.uploaded).toBe(1);
@@ -358,7 +479,7 @@ describe('runBackup', () => {
     expect(fakes.cleaned).toEqual(['a1']);
   });
 
-  it('準備階段按停止：已準備好的照樣傳完，其餘不算失敗', async () => {
+  it('準備階段按停止：不再上傳，暫存檔清掉，不算失敗', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1', 'a2', 'a3', 'a4'] } });
     const controller = new AbortController();
     const prepare = fakes.deps.media.prepare;
@@ -367,9 +488,9 @@ describe('runBackup', () => {
       batchSize: 4,
       media: {
         ...fakes.deps.media,
-        prepare: async (assetId) => {
-          const prepared = await prepare(assetId);
-          if (assetId === 'a2') controller.abort();
+        prepare: async (item) => {
+          const prepared = await prepare(item);
+          if (item.key === 'a2') controller.abort();
           return prepared;
         },
       },
@@ -377,8 +498,9 @@ describe('runBackup', () => {
 
     const summary = await runBackup([albumA], deps, { signal: controller.signal });
 
-    expect(summary).toMatchObject({ cancelled: true, uploaded: 2, failed: [] });
-    expect(fakes.uploadCalls).toEqual(['a1', 'a2']);
+    expect(summary).toMatchObject({ cancelled: true, uploaded: 0, failed: [] });
+    expect(fakes.uploadCalls).toEqual([]);
+    expect(fakes.cleaned.sort()).toEqual(['a1', 'a2']);
   });
 
   it('寫本機紀錄失敗不影響上傳結果，暫存檔照樣清掉', async () => {
@@ -405,9 +527,9 @@ describe('runBackup', () => {
       ...fakes.deps,
       media: {
         ...fakes.deps.media,
-        listImageAssetIds: async (albumId) => {
+        listAssets: async (albumId) => {
           if (albumId === 'A') throw new Error('相簿不存在');
-          return fakes.deps.media.listImageAssetIds(albumId);
+          return fakes.deps.media.listAssets(albumId);
         },
       },
     };

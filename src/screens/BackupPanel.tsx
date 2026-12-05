@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
 import type { AlbumSummary } from '../albums/albumSelection';
 import type { BackupProgress } from '../backup/backupRunner';
@@ -14,38 +14,59 @@ type Props = {
   photosAccess: boolean;
   /** 今天（太平洋時間）本機送出的 API 請求數 */
   usedToday: number;
+  /** 「包含影片」開關（只控制一般影片；Live Photo 的短片一律備份） */
+  includeVideos: boolean;
+  onIncludeVideosChange: (value: boolean) => void;
 };
+
+const MB = 1024 * 1024;
+
+/** 例：「・這一批 120/850 MB」；小於 1 MB 的批次不顯示 */
+function bytesText(progress: BackupProgress): string {
+  if (progress.batchBytesTotal < MB) return '';
+  const sent = Math.floor(progress.batchBytesSent / MB);
+  const total = Math.ceil(progress.batchBytesTotal / MB);
+  return `・這一批 ${sent.toLocaleString()}/${total.toLocaleString()} MB`;
+}
 
 function progressText(progress: BackupProgress | null): string {
   if (!progress) return '準備中…';
   const album = `${progress.albumTitle}（第 ${progress.albumIndex + 1}/${progress.albumCount} 個相簿）`;
-  if (progress.phase === 'listing') return `${album}：讀取照片清單…（照片多的相簿要等一下）`;
-  if (progress.phase === 'preparing') return `${album}：檢查已備份的照片…`;
-  return `${album}：${progress.albumDone}/${progress.albumPending}`;
+  if (progress.phase === 'listing') return `${album}：讀取清單…（照片多的相簿要等一下）`;
+  if (progress.phase === 'preparing' && progress.albumDone === 0) return `${album}：準備中…`;
+  return `${album}：${progress.albumDone}/${progress.albumPending}${bytesText(progress)}`;
 }
 
-/** 例：今天已用約 1,234 / 10,000 次請求・約可再傳 8,428 張 */
+/** 例：今天已用約 1,234 / 10,000 次請求・約可再傳 8,428 個項目 */
 function usageText(usedToday: number): string {
   const remaining = estimateRemainingPhotos(usedToday, UPLOAD_BATCH_SIZE);
   return (
     `今天已用約 ${usedToday.toLocaleString()} / ${DAILY_REQUEST_LIMIT.toLocaleString()} 次 Google 相簿請求` +
-    `・約可再傳 ${remaining.toLocaleString()} 張（太平洋時間午夜重置）`
+    `・約可再傳 ${remaining.toLocaleString()} 個項目（太平洋時間午夜重置）`
   );
 }
 
 /** 畫面底部：開始備份、進度、取消、結果。 */
-export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess, usedToday }: Props) {
+export function BackupPanel({
+  backup,
+  selectedAlbums,
+  signedIn,
+  photosAccess,
+  usedToday,
+  includeVideos,
+  onIncludeVideosChange,
+}: Props) {
   const { state } = backup;
 
   if (state.kind === 'running') {
     const p = state.progress;
     return (
       <View style={styles.panel}>
-        <Text style={styles.title}>{state.cancelling ? '正在停止（等這一批傳完）…' : '備份中'}</Text>
+        <Text style={styles.title}>{state.cancelling ? '正在停止…' : '備份中'}</Text>
         <Text>{progressText(p)}</Text>
         {p && (
           <Text style={styles.muted}>
-            已上傳 {p.uploaded} 張・先前已備份 {p.alreadyBackedUp} 張{p.failed > 0 ? `・失敗 ${p.failed} 張` : ''}
+            已上傳 {p.uploaded} 個・先前已備份 {p.alreadyBackedUp} 個{p.failed > 0 ? `・失敗 ${p.failed} 個` : ''}
           </Text>
         )}
         <Text style={styles.muted}>{usageText(usedToday)}</Text>
@@ -65,18 +86,18 @@ export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess, us
             </Text>
             {state.summary.stoppedReason && <Text style={styles.error}>{state.summary.stoppedReason}</Text>}
             <Text>
-              上傳 {state.summary.uploaded} 張・先前已備份 {state.summary.alreadyBackedUp} 張
-              {state.summary.failed.length > 0 ? `・失敗 ${state.summary.failed.length} 張` : ''}
+              上傳 {state.summary.uploaded} 個・先前已備份 {state.summary.alreadyBackedUp} 個
+              {state.summary.failed.length > 0 ? `・失敗 ${state.summary.failed.length} 個` : ''}
             </Text>
             {state.summary.skippedVideos > 0 && (
-              <Text style={styles.muted}>另有 {state.summary.skippedVideos} 部影片未備份（目前只備份照片）。</Text>
+              <Text style={styles.muted}>另有 {state.summary.skippedVideos} 部影片未備份（「包含影片」已關閉）。</Text>
             )}
             {state.summary.failed.slice(0, 3).map((f, index) => (
               <Text key={`${index}-${f.assetId ?? 'album'}`} style={styles.error} numberOfLines={2}>
                 {f.albumTitle}：{f.message}
               </Text>
             ))}
-            {state.summary.failed.length > 0 && <Text style={styles.muted}>再按一次開始會重試失敗的照片。</Text>}
+            {state.summary.failed.length > 0 && <Text style={styles.muted}>再按一次開始會重試失敗的項目。</Text>}
           </>
         ) : (
           <>
@@ -101,9 +122,16 @@ export function BackupPanel({ backup, selectedAlbums, signedIn, photosAccess, us
     <View style={styles.panel}>
       {disabledReason && <Text style={styles.muted}>{disabledReason}</Text>}
       {signedIn && <Text style={styles.muted}>{usageText(usedToday)}</Text>}
+      <View style={styles.toggleRow}>
+        <View style={styles.toggleLabel}>
+          <Text>包含影片</Text>
+          <Text style={styles.muted}>Live Photo 的短片一律備份（在 Google 相簿是另一個項目）</Text>
+        </View>
+        <Switch value={includeVideos} onValueChange={onIncludeVideosChange} />
+      </View>
       <Button
         label={`開始備份（${selectedAlbums.length} 個相簿）`}
-        onPress={() => backup.start(selectedAlbums.map(({ id, title }) => ({ id, title })))}
+        onPress={() => backup.start(selectedAlbums.map(({ id, title }) => ({ id, title })), { includeVideos })}
         disabled={disabledReason !== null}
       />
     </View>
@@ -147,6 +175,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   title: { fontSize: 17, fontWeight: '600' },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  toggleLabel: { flex: 1, gap: 2 },
   muted: { color: colors.muted, fontSize: 13 },
   error: { color: colors.danger, fontSize: 13 },
   button: { backgroundColor: colors.primary, paddingVertical: 14, borderRadius: 10, alignItems: 'center', marginTop: 6 },

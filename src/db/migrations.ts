@@ -83,6 +83,16 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 6,
+    // 使用者設定（例如「包含影片」）
+    sql: `
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export function pendingMigrations(currentVersion: number, migrations: readonly Migration[]): readonly Migration[] {

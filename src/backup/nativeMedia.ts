@@ -1,10 +1,11 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import { Album, Asset, AssetField, MediaType, Query } from 'expo-media-library';
+import { Album, Asset, AssetField, MediaSubtype, Query } from 'expo-media-library';
 
+import type { AssetInfoLike, BackupItem } from './backupItems';
 import { isStaleTempFile, mimeTypeForFile, uploadFileName } from './backupPlan';
 import type { BackupDeps, PreparedAsset } from './backupRunner';
 
-// 上傳前把照片複製到 App 自己的暫存資料夾：iOS 背景上傳由系統程序代為讀檔，
+// 上傳前把照片／影片複製到 App 自己的暫存資料夾：iOS 背景上傳由系統程序代為讀檔，
 // 讀不到「照片」App 底下的原始路徑；複製一份最穩。上傳完就刪。
 const UPLOAD_DIR_NAME = 'pending-uploads';
 /** 超過這個時間的暫存檔視為中斷遺留（較新的可能仍在 iOS 背景上傳，不能刪） */
@@ -42,26 +43,36 @@ function uniqueSuffix(): string {
 }
 
 /**
- * 相簿裡的照片（第一版只備份照片，不含影片），依拍攝時間由舊到新。
- * 一次讀完：只能依時間等非唯一欄位排序，用 limit/offset 分頁遇到相同時間的照片可能漏掉。
+ * 相簿裡所有項目的 metadata（照片、影片…；挑哪些要備份見 buildBackupItems）。
+ * 一次讀完：只能依時間等非唯一欄位排序，用 limit/offset 分頁遇到相同時間的項目可能漏掉。
  */
-async function listImageAssetIds(albumId: string, onListed?: (count: number) => void): Promise<readonly string[]> {
+async function listAssets(albumId: string, onListed?: (count: number) => void): Promise<readonly AssetInfoLike[]> {
   const metadata = await new Query()
     .album(new Album(albumId))
-    .eq(AssetField.MEDIA_TYPE, MediaType.IMAGE)
     .orderBy({ key: AssetField.CREATION_TIME, ascending: true })
     .exeForMetadata();
   onListed?.(metadata.length);
-  return metadata.map((item) => item.id);
+  return metadata.map((item) => ({
+    id: item.id,
+    mediaType: item.mediaType,
+    creationTime: item.creationTime,
+    isLivePhoto: item.mediaSubtypes?.includes(MediaSubtype.LIVE_PHOTO) ?? false,
+  }));
 }
 
-async function prepare(assetId: string): Promise<PreparedAsset> {
-  const asset = new Asset(assetId);
-  // 拍攝時間由 Google 相簿從檔案的 EXIF 讀取，不需另外傳
-  const [originalName, sourceUri] = await Promise.all([
-    asset.getFilename().catch(() => null),
-    asset.getUri(), // 目前在「照片」看到的版本（編輯過的會套用編輯）
-  ]);
+/** 來源檔案的 URI：照片／影片取目前在「照片」看到的版本（套用編輯；慢動作、剪輯過的影片會先匯出） */
+async function sourceUriOf(asset: Asset, item: BackupItem): Promise<string> {
+  if (item.kind !== 'livePhotoVideo') return asset.getUri();
+  const uri = await asset.getLivePhotoVideoUri();
+  if (!uri) throw new Error('讀不到 Live Photo 的短片');
+  return uri;
+}
+
+async function prepare(item: BackupItem): Promise<PreparedAsset> {
+  const asset = new Asset(item.assetId);
+  // 拍攝時間由 Google 相簿從檔案的 metadata 讀取，不需另外傳。
+  // Live Photo 的短片沿用照片的主檔名（IMG_0001.HEIC → IMG_0001.MOV），在相簿裡排在一起
+  const [originalName, sourceUri] = await Promise.all([asset.getFilename().catch(() => null), sourceUriOf(asset, item)]);
 
   const name = uploadFileName(originalName, sourceUri);
   const extension = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
@@ -71,19 +82,21 @@ async function prepare(assetId: string): Promise<PreparedAsset> {
   } catch (error) {
     // 實機診斷用：記下來源 URI 的 scheme（file:// 或 ph:// 等）
     const scheme = sourceUri.split(':')[0];
-    throw new Error(`複製照片失敗（${name}，來源 ${scheme}://）：${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`複製檔案失敗（${name}，來源 ${scheme}://）：${error instanceof Error ? error.message : String(error)}`);
   }
 
-  if (!temp.size) {
+  const size = temp.size;
+  if (!size) {
     temp.delete();
-    throw new Error(`讀不到照片檔案內容（${name}）`);
+    throw new Error(`讀不到檔案內容（${name}）`);
   }
 
   return {
-    assetId,
+    assetId: item.key,
     localUri: temp.uri,
     name,
     mimeType: mimeTypeForFile(name),
+    size,
     cleanup: () => {
       try {
         if (temp.exists) temp.delete();
@@ -94,8 +107,9 @@ async function prepare(assetId: string): Promise<PreparedAsset> {
   };
 }
 
-async function countAssets(albumId: string): Promise<number> {
-  return new Album(albumId).getAssetCount();
+/** 裝置剩餘空間（bytes） */
+export function freeDiskBytes(): number {
+  return Paths.availableDiskSpace;
 }
 
-export const nativeMedia: BackupDeps['media'] = { listImageAssetIds, countAssets, prepare };
+export const nativeMedia: BackupDeps['media'] = { listAssets, prepare };
