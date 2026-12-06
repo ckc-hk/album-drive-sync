@@ -18,6 +18,8 @@ export type BackupRecords = {
   /** 記下對應；Google 相簿換了（舊的被刪除）時一併清掉該相簿的上傳紀錄 */
   saveAlbumLink(albumId: string, photosAlbumId: string, title: string): Promise<void>;
   uploadedAssetIds(albumId: string): Promise<ReadonlySet<string>>;
+  /** 每個 iPhone 相簿已備份的項目數（不含 Live Photo 短片，才能和相簿的項目數相比） */
+  backedUpCounts(): Promise<ReadonlyMap<string, number>>;
   markUploaded(albumId: string, assetId: string, mediaItemId: string): Promise<void>;
   savePendingUploads(albumId: string, items: readonly PendingUpload[]): Promise<void>;
   pendingUploads(albumId: string): Promise<readonly PendingUpload[]>;
@@ -70,6 +72,13 @@ export function createSqliteBackupRecords(db: RecordsDb): BackupRecords {
         albumId,
       );
       return new Set(rows.map((row) => row.asset_id));
+    },
+
+    async backedUpCounts() {
+      const rows = await db.getAllAsync<{ album_id: string; count: number }>(
+        "SELECT album_id, COUNT(*) AS count FROM backed_up_assets WHERE asset_id NOT LIKE '%#live' GROUP BY album_id",
+      );
+      return new Map(rows.map((row) => [row.album_id, row.count]));
     },
 
     async markUploaded(albumId, assetId, mediaItemId) {

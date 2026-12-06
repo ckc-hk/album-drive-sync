@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native'
 
 import { useAlbumSelection } from './src/albums/useAlbumSelection';
 import { useGoogleAccount } from './src/auth/useGoogleAccount';
+import { useBackedUpCounts } from './src/backup/useBackedUpCounts';
 import { useBackup } from './src/backup/useBackup';
 import { useApiUsage } from './src/quota/useApiUsage';
 import { AccountBar } from './src/screens/AccountBar';
@@ -21,6 +22,8 @@ export default function App() {
   const backup = useBackup(usage.record);
   const videos = useIncludeVideos();
   const running = backup.state.kind === 'running';
+  // 備份狀態改變（例如結束）或相簿重新整理時重讀已備份數
+  const backedUpCounts = useBackedUpCounts(`${backup.state.kind}-${albums.coverVersion}`);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const { appearance, setAppearance } = useAppearance();
   const scheme = resolveScheme(appearance, useColorScheme());
@@ -38,7 +41,7 @@ export default function App() {
         </View>
         <AccountBar account={account} disabled={running} />
         <View style={styles.body}>
-          <AlbumListScreen state={albums} locked={running} />
+          <AlbumListScreen state={albums} locked={running} backedUpCounts={backedUpCounts} />
         </View>
         {(albums.access === 'full' || albums.access === 'limited') && (
           <BackupPanel

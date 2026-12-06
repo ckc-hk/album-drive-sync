@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, SectionList, StyleSheet, View } from 'rea
 
 import { useAlbumCover } from '../albums/albumCover';
 import type { AlbumSummary } from '../albums/albumSelection';
+import { albumBackupStatus } from '../albums/backupStatus';
 import type { useAlbumSelection } from '../albums/useAlbumSelection';
 import { Text } from './ThemedText';
 import { type Colors, useThemedStyles } from './theme';
@@ -18,8 +19,15 @@ type AlbumSection = {
   total?: number;
 };
 
-/** locked：備份進行中時不能改勾選 */
-export function AlbumListScreen({ state, locked }: { state: AlbumSelectionState; locked?: boolean }) {
+type Props = {
+  state: AlbumSelectionState;
+  /** 備份進行中時不能改勾選 */
+  locked?: boolean;
+  /** 每個相簿已備份的項目數（本機紀錄） */
+  backedUpCounts: ReadonlyMap<string, number>;
+};
+
+export function AlbumListScreen({ state, locked, backedUpCounts }: Props) {
   const styles = useThemedStyles(createStyles);
   const [datedExpanded, setDatedExpanded] = useState(false);
 
@@ -111,6 +119,7 @@ export function AlbumListScreen({ state, locked }: { state: AlbumSelectionState;
         <AlbumRow
           album={item}
           selected={state.selectedIds.has(item.id)}
+          backedUp={backedUpCounts.get(item.id) ?? 0}
           coverVersion={state.coverVersion}
           onToggle={() => {
             if (!locked) state.toggle(item);
@@ -126,11 +135,13 @@ const THUMB_SIZE = 52;
 function AlbumRow({
   album,
   selected,
+  backedUp,
   coverVersion,
   onToggle,
 }: {
   album: AlbumSummary;
   selected: boolean;
+  backedUp: number;
   coverVersion: number;
   onToggle: () => void;
 }) {
@@ -155,9 +166,21 @@ function AlbumRow({
       <Text style={styles.rowTitle} numberOfLines={1}>
         {album.title}
       </Text>
-      <Text style={styles.rowCount}>{album.assetCount}</Text>
+      <View style={styles.rowRight}>
+        <Text style={styles.rowCount}>{album.assetCount}</Text>
+        <BackupStatusText assetCount={album.assetCount} backedUp={backedUp} selected={selected} />
+      </View>
     </Pressable>
   );
+}
+
+/** 「未備份 30」或「✓ 已備份」；從沒備份過、也沒勾選的相簿不顯示 */
+function BackupStatusText({ assetCount, backedUp, selected }: { assetCount: number; backedUp: number; selected: boolean }) {
+  const styles = useThemedStyles(createStyles);
+  const status = albumBackupStatus(assetCount, backedUp, selected);
+  if (status.kind === 'none') return null;
+  if (status.kind === 'done') return <Text style={styles.statusDone}>✓ 已備份</Text>;
+  return <Text style={styles.statusPending}>未備份 {status.count.toLocaleString()}</Text>;
 }
 
 function Notice({ text, action, onPress }: { text: string; action: string; onPress: () => void }) {
@@ -227,7 +250,10 @@ const createStyles = (colors: Colors) =>
     thumb: { width: THUMB_SIZE, height: THUMB_SIZE, borderRadius: 6 },
     thumbEmpty: { backgroundColor: colors.pressed },
     rowTitle: { flex: 1, fontSize: 16 },
+    rowRight: { alignItems: 'flex-end', gap: 2 },
     rowCount: { color: colors.muted, fontVariant: ['tabular-nums'] },
+    statusPending: { color: colors.primary, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
+    statusDone: { color: colors.muted, fontSize: 12 },
     notice: { flex: 1, justifyContent: 'center', padding: 24, gap: 16 },
     noticeText: { fontSize: 16, lineHeight: 24 },
     primaryButton: { backgroundColor: colors.primary, paddingVertical: 12, borderRadius: 8, alignItems: 'center' },

@@ -19,7 +19,7 @@
 | `src/quota/` | 每日 API 請求數估算：本機記錄每次請求（SQLite `api_usage`，以太平洋時間日期分天），顯示已用與約可再傳項目數 |
 | `src/db/` | SQLite 連線與 migration（`PRAGMA user_version`） |
 
-**去重的依據是本機 SQLite**：Google 相簿沒有地方存 App 自己的標記。`photos_albums` 記 iPhone 相簿 → Google 相簿，`backed_up_assets` 記已放進相簿的項目（Live Photo 的短片 key 為 `asset id#live`）。紀錄遺失（重裝 App）時會重傳，但 Google 相簿對相同檔案內容只留一份；相簿則會找回 App 先前建立的唯一同名相簿。Google 相簿被使用者刪掉時會重建並重傳該相簿。
+**去重的依據是本機 SQLite**：Google 相簿沒有地方存 App 自己的標記。`photos_albums` 記 iPhone 相簿 → Google 相簿，`backed_up_assets` 記已放進相簿的項目（Live Photo 的短片 key 為 `asset id#live`）。紀錄遺失（重裝 App）時會重傳，但 Google 相簿對相同檔案內容只留一份（2026-12-06 實測：之前由 Google 相簿 App 備份過的照片，用本 App 再備份時不會重複，只是被放進相簿）；相簿則會找回 App 先前建立的唯一同名相簿。Google 相簿被使用者刪掉時會重建並重傳該相簿。
 
 上傳分兩段：檔案走 iOS 背景上傳（一批 ≤25 個或 ≤1 GB；剩餘空間低於 1 GB 時先送出手上這批，仍不足就停止）換回 upload token（有效一天，暫時性失敗自動重試一次）→ token 先存 SQLite（`pending_uploads`）→ App 在前景用 `mediaItems.batchCreate`（每次 ≤50 張、不可平行）放進相簿。沒放進去的（配額上限、按停止）下次開始時先處理，不必重傳。
 
