@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import type { AlbumSummary } from '../albums/albumSelection';
-import type { BackupProgress } from '../backup/backupRunner';
+import { albumLine, elapsedText, stepText } from '../backup/progressText';
 import { retryText } from '../backup/retryText';
 import type { useBackup } from '../backup/useBackup';
 import { Text } from './ThemedText';
@@ -18,29 +18,11 @@ type Props = {
   includeVideos: boolean;
 };
 
-const MB = 1024 * 1024;
-
-/** 例：「・這一批 120/850 MB」；小於 1 MB 的批次不顯示 */
-function bytesText(progress: BackupProgress): string {
-  if (progress.batchBytesTotal < MB) return '';
-  const sent = Math.floor(progress.batchBytesSent / MB);
-  const total = Math.ceil(progress.batchBytesTotal / MB);
-  return `・這一批 ${sent.toLocaleString()}/${total.toLocaleString()} MB`;
-}
-
-function progressText(progress: BackupProgress | null): string {
-  if (!progress) return '準備中…';
-  const album = `${progress.albumTitle}（第 ${progress.albumIndex + 1}/${progress.albumCount} 個相簿）`;
-  if (progress.phase === 'listing') return `${album}：讀取清單…（照片多的相簿要等一下）`;
-  if (progress.phase === 'preparing' && progress.albumDone === 0) return `${album}：準備中…`;
-  return `${album}：${progress.albumDone}/${progress.albumPending}${bytesText(progress)}`;
-}
-
-/** 有 retryAt 時每秒更新一次目前時間（倒數用） */
-function useRetryCountdown(retryAt: number | null): string | null {
+/** 備份中每秒更新一次目前時間（倒數、已等幾秒用） */
+function useNow(active: boolean): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (retryAt === null) return undefined;
+    if (!active) return undefined;
     const tick = () => setNow(Date.now());
     const first = setTimeout(tick, 0); // 馬上更新一次，不等一秒
     const timer = setInterval(tick, 1000);
@@ -48,8 +30,8 @@ function useRetryCountdown(retryAt: number | null): string | null {
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [retryAt]);
-  return retryAt === null ? null : retryText(retryAt, now);
+  }, [active]);
+  return now;
 }
 
 /** 畫面底部：開始備份、進度、取消、結果。 */
@@ -62,15 +44,26 @@ export function BackupPanel({
 }: Props) {
   const styles = useThemedStyles(createStyles);
   const { state } = backup;
-  const retry = useRetryCountdown(state.kind === 'running' ? state.retryAt : null);
+  const now = useNow(state.kind === 'running');
 
   if (state.kind === 'running') {
     const p = state.progress;
     return (
       <View style={styles.panel}>
         <Text style={styles.title}>{state.cancelling ? '正在停止…' : '備份中'}</Text>
-        <Text>{progressText(p)}</Text>
-        {retry && !state.cancelling && <Text style={styles.warning}>{retry}</Text>}
+        {p ? (
+          <>
+            <Text>{albumLine(p)}</Text>
+            <Text style={styles.step}>
+              {state.retryAt !== null ? retryText(state.retryAt, now) : stepText(p)}
+            </Text>
+            {state.retryAt === null && elapsedText(p.stepStartedAt, now) && (
+              <Text style={styles.muted}>{elapsedText(p.stepStartedAt, now)}</Text>
+            )}
+          </>
+        ) : (
+          <Text>準備中…</Text>
+        )}
         {p && (
           <Text style={styles.muted}>
             已上傳 {p.uploaded} 個・先前已備份 {p.alreadyBackedUp} 個{p.failed > 0 ? `・失敗 ${p.failed} 個` : ''}
@@ -176,7 +169,7 @@ const createStyles = (colors: Colors) =>
     title: { fontSize: 17, fontWeight: '600' },
     muted: { color: colors.muted, fontSize: 13 },
     error: { color: colors.danger, fontSize: 13 },
-    warning: { color: colors.muted, fontSize: 13, fontWeight: '600' },
+    step: { color: colors.primary, fontSize: 14 },
     button: { backgroundColor: colors.primary, paddingVertical: 14, borderRadius: 10, alignItems: 'center', marginTop: 6 },
     buttonSecondary: { backgroundColor: colors.pressed },
     buttonDim: { opacity: 0.5 },

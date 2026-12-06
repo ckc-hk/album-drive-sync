@@ -84,7 +84,17 @@ export type BackupDeps = {
 export type AlbumToBackUp = { readonly id: string; readonly title: string };
 
 export type BackupProgress = {
-  readonly phase: 'listing' | 'preparing' | 'uploading' | 'done';
+  /**
+   * album：確認／建立 Google 相簿；listing：讀 iPhone 相簿清單；preparing：複製到暫存（湊一批）；
+   * uploading：交給 iOS 上傳；adding：放進 Google 相簿（batchCreate）
+   */
+  readonly phase: 'album' | 'listing' | 'preparing' | 'uploading' | 'adding' | 'done';
+  /** 這一批的項目數（準備中：目前是第幾個；上傳、放進相簿：整批） */
+  readonly batchItems: number;
+  /** 正在準備的項目種類（只在 preparing 時有） */
+  readonly currentKind: BackupItem['kind'] | null;
+  /** 目前這一步開始的時間（毫秒）；上傳中的 bytes 進度不算換步驟。畫面用來顯示「已等 N 秒」 */
+  readonly stepStartedAt: number;
   readonly albumTitle: string;
   readonly albumIndex: number;
   readonly albumCount: number;
@@ -158,6 +168,8 @@ type AlbumTracker = {
   readonly report: (phase: BackupProgress['phase']) => void;
   /** 上傳中這一批的 bytes 進度 */
   readonly setBatchBytes: (sent: number, total: number) => void;
+  /** 這一批的項目數與正在準備的項目種類 */
+  readonly setBatch: (items: number, kind: BackupItem['kind'] | null) => void;
 };
 
 const shouldStop = (ctx: RunContext) => ctx.stoppedReason !== null || (ctx.options.signal?.aborted ?? false);
@@ -335,6 +347,8 @@ async function addToAlbum(
   for (const group of chunk(items, BATCH_CREATE_MAX_ITEMS)) {
     // 超過配額：token 留著下次用（按停止則讓已交出的這批放完）
     if (ctx.stoppedReason !== null) return;
+    tracker.setBatch(group.length, null);
+    tracker.report('adding');
     try {
       const created = await ctx.deps.photos.batchCreate(
         photosAlbumId,
@@ -360,7 +374,6 @@ async function addToAlbum(
         await removePending(tracker.albumId, group, ctx);
       }
     }
-    tracker.report('uploading');
   }
 }
 
@@ -371,6 +384,10 @@ async function backUpAlbum(album: AlbumToBackUp, albumIndex: number, albumCount:
   let albumDone = 0;
   let batchBytesSent = 0;
   let batchBytesTotal = 0;
+  let batchItems = 0;
+  let currentKind: BackupItem['kind'] | null = null;
+  let stepKey = '';
+  let stepStartedAt = deps.now();
   const tracker: AlbumTracker = {
     albumId: album.id,
     fail: (key, error) => {
@@ -386,9 +403,21 @@ async function backUpAlbum(album: AlbumToBackUp, albumIndex: number, albumCount:
       batchBytesSent = sent;
       batchBytesTotal = total;
     },
-    report: (phase) =>
+    setBatch: (items, kind) => {
+      batchItems = items;
+      currentKind = kind;
+    },
+    report: (phase) => {
+      const key = `${phase}|${batchItems}`;
+      if (key !== stepKey) {
+        stepKey = key;
+        stepStartedAt = deps.now();
+      }
       ctx.options.onProgress?.({
         phase,
+        batchItems,
+        currentKind: phase === 'preparing' ? currentKind : null,
+        stepStartedAt,
         albumTitle: album.title,
         albumIndex,
         albumCount,
@@ -400,9 +429,11 @@ async function backUpAlbum(album: AlbumToBackUp, albumIndex: number, albumCount:
         uploaded: ctx.uploaded,
         failed: ctx.failed.length,
         alreadyBackedUp: ctx.alreadyBackedUp,
-      }),
+      });
+    },
   };
 
+  tracker.report('album');
   const photosAlbumId = await resolvePhotosAlbum(album, ctx);
   tracker.report('listing');
   const assets = await deps.media.listAssets(album.id, (count) => {
@@ -448,11 +479,12 @@ async function uploadItems(
     if (batch.length === 0) return;
     const ready = batch;
     batch = [];
+    tracker.setBatch(ready.length, null);
     tracker.report('uploading');
     const uploaded = await uploadBatch(ready, ctx, tracker);
     await savePending(tracker.albumId, uploaded, ctx);
     await addToAlbum(photosAlbumId, uploaded, ctx, tracker);
-    tracker.report('preparing');
+    tracker.setBatch(0, null);
   };
 
   for (const item of toUpload) {
@@ -464,6 +496,8 @@ async function uploadItems(
         break;
       }
     }
+    tracker.setBatch(batch.length + 1, item.kind);
+    tracker.report('preparing');
     const prepared = await prepareItem(item, ctx, tracker);
     if (!prepared) continue;
     batch.push(prepared);

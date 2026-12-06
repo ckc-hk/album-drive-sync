@@ -286,6 +286,45 @@ describe('runBackup', () => {
     expect(progress.at(-1)).toMatchObject({ phase: 'done', batchBytesSent: 0, batchBytesTotal: 0 });
   });
 
+  it('回報目前在做哪一步：確認相簿、準備第幾個、上傳、放進相簿', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] }, albumVideos: { A: ['v1'] } });
+    const progress: BackupProgress[] = [];
+
+    await runBackup([albumA], fakes.deps, { onProgress: (p) => progress.push(p) });
+
+    const phases = progress.map((p) => p.phase).filter((phase, i, all) => phase !== all[i - 1]);
+    expect(phases).toEqual(['album', 'listing', 'preparing', 'uploading', 'adding', 'done']);
+    expect(progress).toContainEqual(expect.objectContaining({ phase: 'preparing', batchItems: 1, currentKind: 'photo' }));
+    expect(progress).toContainEqual(expect.objectContaining({ phase: 'preparing', batchItems: 2, currentKind: 'video' }));
+    expect(progress).toContainEqual(expect.objectContaining({ phase: 'uploading', batchItems: 2 }));
+    expect(progress).toContainEqual(expect.objectContaining({ phase: 'adding', batchItems: 2 }));
+  });
+
+  it('同一步驟開始的時間：換步驟時更新，上傳進度不改變它', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] }, sizes: { a1: 400 } });
+    const progress: BackupProgress[] = [];
+    let now = 0;
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      now: () => (now += 1000),
+      uploader: {
+        upload: async (prepared, token, options) => {
+          options?.onProgress?.(100);
+          options?.onProgress?.(300);
+          return fakes.deps.uploader.upload(prepared, token, options);
+        },
+      },
+    };
+
+    await runBackup([albumA], deps, { onProgress: (p) => progress.push(p) });
+
+    const uploading = progress.filter((p) => p.phase === 'uploading');
+    expect(uploading.length).toBeGreaterThan(1);
+    expect(new Set(uploading.map((p) => p.stepStartedAt)).size).toBe(1);
+    const adding = progress.find((p) => p.phase === 'adding');
+    expect(adding?.stepStartedAt).toBeGreaterThan(uploading[0].stepStartedAt);
+  });
+
   it('再跑一次時不重複上傳，也不重建相簿', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
     await runBackup([albumA], fakes.deps);
