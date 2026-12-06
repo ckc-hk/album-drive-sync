@@ -5,7 +5,6 @@ import {
   isUploadTokenUsable,
   uploadRetryDelayMs,
   findReusableAlbum,
-  isStaleTempFile,
   mimeTypeForFile,
   pendingAssetIds,
   photosAlbumTitle,
@@ -47,22 +46,6 @@ describe('findReusableAlbum', () => {
 
   it('沒有同名相簿時回傳 null', () => {
     expect(findReusableAlbum('工作', appAlbums, new Set())).toBeNull();
-  });
-});
-
-describe('isStaleTempFile', () => {
-  const hour = 60 * 60 * 1000;
-
-  it('超過保留時間的暫存檔可以刪', () => {
-    expect(isStaleTempFile(0, 25 * hour, 24 * hour)).toBe(true);
-  });
-
-  it('較新的暫存檔可能還在背景上傳，保留', () => {
-    expect(isStaleTempFile(20 * hour, 25 * hour, 24 * hour)).toBe(false);
-  });
-
-  it('讀不到修改時間時保留', () => {
-    expect(isStaleTempFile(null, 25 * hour, 24 * hour)).toBe(false);
   });
 });
 

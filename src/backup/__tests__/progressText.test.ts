@@ -73,13 +73,36 @@ describe('stepText', () => {
   });
 });
 
+describe('stepText（正在停止）', () => {
+  it('上傳中：取消還沒傳完的', () => {
+    expect(stepText(at({ phase: 'uploading', batchItems: 25 }), true)).toBe('取消還沒傳完的檔案…');
+  });
+
+  it('放進相簿中：等已傳完的放好再停', () => {
+    expect(stepText(at({ phase: 'adding', batchItems: 12 }), true)).toBe(
+      '把已傳完的 12 個放進 Google 相簿，放好就停止…',
+    );
+  });
+
+  it('其他步驟：做完目前這一步就停', () => {
+    expect(stepText(at({ phase: 'preparing', batchItems: 3, currentKind: 'video' }), true)).toBe(
+      '等目前這一步結束，清掉暫存檔…',
+    );
+    expect(stepText(at({ phase: 'listing' }), true)).toBe('等目前這一步結束，清掉暫存檔…');
+  });
+});
+
 describe('elapsedText', () => {
   it('不到 10 秒不顯示', () => {
-    expect(elapsedText(0, 9_000)).toBeNull();
+    expect(elapsedText(at({ stepStartedAt: 0 }), 9_000)).toBeNull();
   });
 
   it('秒與分', () => {
-    expect(elapsedText(0, 45_000)).toBe('這一步已 45 秒');
-    expect(elapsedText(0, 125_000)).toBe('這一步已 2 分 5 秒');
+    expect(elapsedText(at({ stepStartedAt: 0 }), 45_000)).toBe('這一步已 45 秒');
+    expect(elapsedText(at({ stepStartedAt: 0 }), 125_000)).toBe('這一步已 2 分 5 秒');
+  });
+
+  it('上傳中顯示多久沒有進度', () => {
+    expect(elapsedText(at({ phase: 'uploading', stepStartedAt: 0 }), 45_000)).toBe('已 45 秒沒有進度');
   });
 });

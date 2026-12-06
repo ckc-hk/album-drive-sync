@@ -55,10 +55,12 @@ export function BackupPanel({
           <>
             <Text>{albumLine(p)}</Text>
             <Text style={styles.step}>
-              {state.retryAt !== null ? retryText(state.retryAt, now) : stepText(p)}
+              {state.retryAt !== null && !state.cancelling
+                ? retryText(state.retryAt, now)
+                : stepText(p, state.cancelling)}
             </Text>
-            {state.retryAt === null && elapsedText(p.stepStartedAt, now) && (
-              <Text style={styles.muted}>{elapsedText(p.stepStartedAt, now)}</Text>
+            {state.retryAt === null && elapsedText(p, now) && (
+              <Text style={styles.muted}>{elapsedText(p, now)}</Text>
             )}
           </>
         ) : (

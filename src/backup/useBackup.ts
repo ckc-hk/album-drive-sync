@@ -7,7 +7,7 @@ import { sleep } from '../shared/sleep';
 import { createSqliteBackupRecords } from './backupRecords';
 import { type AlbumToBackUp, runBackup } from './backupRunner';
 import { backupStore } from './backupStore';
-import { clearStaleUploadFiles, freeDiskBytes, nativeMedia } from './nativeMedia';
+import { clearUploadFiles, freeDiskBytes, nativeMedia } from './nativeMedia';
 import { nativeUploader } from './nativeUploader';
 
 export type { BackupState } from './backupStore';
@@ -23,6 +23,13 @@ const GIB = 1024 * 1024 * 1024;
 const MAX_BATCH_BYTES = 1 * GIB;
 /** 至少保留的剩餘空間：低於這個值就先送出手上這批，仍不足就停止 */
 const MIN_FREE_BYTES = 1 * GIB;
+/** App 在前景時，上傳中的檔案超過 2 分鐘沒有進度就取消重傳 */
+const STALL_TIMEOUT_MS = 2 * 60 * 1000;
+
+function startTimer(fn: () => void, intervalMs: number): () => void {
+  const timer = setInterval(fn, intervalMs);
+  return () => clearInterval(timer);
+}
 
 export type StartOptions = {
   /** 一般影片是否備份（Live Photo 的短片一律備份） */
@@ -52,7 +59,7 @@ async function runOnce(albums: readonly AlbumToBackUp[], { includeVideos }: Star
     records = createSqliteBackupRecords(await getDatabase());
     runId = await records.startRun();
     console.log(`[backup] start run ${runId} (includeVideos=${includeVideos}): ${albums.map((a) => a.title).join('、')}`);
-    clearStaleUploadFiles();
+    clearUploadFiles();
     const summary = await runBackup(
       albums,
       {
@@ -63,6 +70,8 @@ async function runOnce(albums: readonly AlbumToBackUp[], { includeVideos }: Star
         minFreeBytes: MIN_FREE_BYTES,
         getAccessToken,
         now: Date.now,
+        stallTimeoutMs: STALL_TIMEOUT_MS,
+        startTimer,
         sleep: sleepShowingRetry,
         // 按停止時中斷 429 等待（不必等滿 30～60 秒）
         photos: createPhotosClient(getAccessToken, {

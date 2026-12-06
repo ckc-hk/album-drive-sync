@@ -35,6 +35,9 @@ function createFakes(options: {
   const sleeps: number[] = [];
   const failedOnce = new Set<string>();
   const clock = { now: 1_000_000 };
+  /** 假的計時器：測試自己呼叫 tick() 觸發 */
+  const timers = new Set<() => void>();
+  const tick = () => [...timers].forEach((fn) => fn());
 
   const listAssets = (albumId: string): AssetInfoLike[] => [
     ...(options.albumAssets[albumId] ?? []).map((id) => ({
@@ -53,6 +56,11 @@ function createFakes(options: {
     minFreeBytes: 0,
     getAccessToken: async () => 'token',
     now: () => clock.now,
+    stallTimeoutMs: 120_000,
+    startTimer: (fn) => {
+      timers.add(fn);
+      return () => timers.delete(fn);
+    },
     sleep: async (ms) => {
       sleeps.push(ms);
     },
@@ -143,7 +151,20 @@ function createFakes(options: {
     },
   };
 
-  return { deps, photosAlbums, cleaned, uploadCalls, batchCreateSizes, links, uploaded, pendingUploads, sleeps, clock };
+  return {
+    deps,
+    photosAlbums,
+    cleaned,
+    uploadCalls,
+    batchCreateSizes,
+    links,
+    uploaded,
+    pendingUploads,
+    sleeps,
+    clock,
+    tick,
+    timers,
+  };
 }
 
 const albumA = { id: 'A', title: '旅行' };
@@ -251,6 +272,7 @@ describe('runBackup', () => {
       uploader: {
         upload: async (prepared, token, options) => {
           if (prepared.assetId === 'a1') return upload(prepared, token, options);
+          await new Promise((resolve) => setTimeout(resolve, 0)); // a1 先傳完，才按停止
           controller.abort();
           expect(options?.signal?.aborted).toBe(true);
           throw new Error('AbortError');
@@ -300,7 +322,7 @@ describe('runBackup', () => {
     expect(progress).toContainEqual(expect.objectContaining({ phase: 'adding', batchItems: 2 }));
   });
 
-  it('同一步驟開始的時間：換步驟時更新，上傳進度不改變它', async () => {
+  it('同一步驟開始的時間：換步驟或上傳有進度時更新（畫面顯示多久沒有進度）', async () => {
     const fakes = createFakes({ albumAssets: { A: ['a1'] }, sizes: { a1: 400 } });
     const progress: BackupProgress[] = [];
     let now = 0;
@@ -320,9 +342,108 @@ describe('runBackup', () => {
 
     const uploading = progress.filter((p) => p.phase === 'uploading');
     expect(uploading.length).toBeGreaterThan(1);
-    expect(new Set(uploading.map((p) => p.stepStartedAt)).size).toBe(1);
+    const bytesChanged = uploading.filter((p, i) => i > 0 && p.batchBytesSent !== uploading[i - 1].batchBytesSent);
+    expect(bytesChanged.length).toBeGreaterThan(0);
+    bytesChanged.forEach((p) => {
+      const before = uploading[uploading.indexOf(p) - 1];
+      expect(p.stepStartedAt).toBeGreaterThan(before.stepStartedAt);
+    });
     const adding = progress.find((p) => p.phase === 'adding');
     expect(adding?.stepStartedAt).toBeGreaterThan(uploading[0].stepStartedAt);
+  });
+
+  /** 讓時間每 10 秒前進一次並觸發計時器，共 steps 次（像 App 在前景時的計時器） */
+  async function advance(fakes: ReturnType<typeof createFakes>, steps: number, stepMs = 10_000) {
+    for (let i = 0; i < steps; i += 1) {
+      await Promise.resolve();
+      fakes.clock.now += stepMs;
+      fakes.tick();
+    }
+  }
+
+  it('上傳卡住（前景超過 2 分鐘沒有進度）時取消並重傳一次', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
+    let hung = false;
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      uploader: {
+        upload: (prepared, token, options) => {
+          if (prepared.assetId === 'a2' && !hung) {
+            hung = true;
+            void advance(fakes, 13);
+            return new Promise(() => undefined); // 永遠不回應，也不理會取消
+          }
+          return fakes.deps.uploader.upload(prepared, token, options);
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA], deps);
+
+    expect(summary).toMatchObject({ uploaded: 2, failed: [], cancelled: false });
+    expect(fakes.photosAlbums[0].items).toEqual(['a1', 'a2']);
+    expect(fakes.timers.size).toBe(0); // 計時器有停掉
+  });
+
+  it('重傳後仍卡住就記為失敗，下次再傳', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      uploader: {
+        upload: () => {
+          void advance(fakes, 13);
+          return new Promise(() => undefined);
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA], deps);
+
+    expect(summary.failed).toEqual([{ albumTitle: '旅行', assetId: 'a1', message: expect.stringContaining('卡住') }]);
+  });
+
+  it('從背景回來（計時器停過很久）不算卡住', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1'] } });
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      uploader: {
+        upload: (prepared, token, options) =>
+          new Promise((resolve, reject) => {
+            void (async () => {
+              await advance(fakes, 1, 600_000); // 在背景 10 分鐘，回來時計時器才跑
+              await advance(fakes, 3);
+              fakes.deps.uploader.upload(prepared, token, options).then(resolve, reject);
+            })();
+          }),
+      },
+    };
+
+    const summary = await runBackup([albumA], deps);
+
+    expect(summary).toMatchObject({ uploaded: 1, failed: [] });
+    expect(fakes.uploadCalls).toEqual(['a1']);
+  });
+
+  it('按停止時，就算上傳不理會取消也會結束', async () => {
+    const fakes = createFakes({ albumAssets: { A: ['a1', 'a2'] } });
+    const controller = new AbortController();
+    const deps: BackupDeps = {
+      ...fakes.deps,
+      uploader: {
+        upload: (prepared, token, options) => {
+          if (prepared.assetId === 'a2') {
+            queueMicrotask(() => controller.abort());
+            return new Promise(() => undefined);
+          }
+          return fakes.deps.uploader.upload(prepared, token, options);
+        },
+      },
+    };
+
+    const summary = await runBackup([albumA], deps, { signal: controller.signal });
+
+    expect(summary).toMatchObject({ cancelled: true, uploaded: 1, failed: [] });
+    expect(fakes.photosAlbums[0].items).toEqual(['a1']);
   });
 
   it('再跑一次時不重複上傳，也不重建相簿', async () => {

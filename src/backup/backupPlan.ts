@@ -28,15 +28,6 @@ export function findReusableAlbum(
   return matches.length === 1 ? matches[0].id : null;
 }
 
-/**
- * 暫存檔是否可以刪：太新的可能還在 iOS 背景上傳中（App 被關掉後系統仍會繼續），先保留。
- * modificationTimeMs 為毫秒（expo-file-system 的 File.modificationTime）。
- */
-export function isStaleTempFile(modificationTimeMs: number | null, nowMs: number, maxAgeMs: number): boolean {
-  if (modificationTimeMs === null) return false;
-  return nowMs - modificationTimeMs > maxAgeMs;
-}
-
 export function pendingAssetIds(assetIds: readonly string[], backedUp: ReadonlySet<string>): readonly string[] {
   return assetIds.filter((id) => !backedUp.has(id));
 }

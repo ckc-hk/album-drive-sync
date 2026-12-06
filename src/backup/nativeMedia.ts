@@ -2,14 +2,12 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Album, Asset, AssetField, MediaSubtype, Query } from 'expo-media-library';
 
 import type { AssetInfoLike, BackupItem } from './backupItems';
-import { isStaleTempFile, mimeTypeForFile, uploadFileName } from './backupPlan';
+import { mimeTypeForFile, uploadFileName } from './backupPlan';
 import type { BackupDeps, PreparedAsset } from './backupRunner';
 
 // 上傳前把照片／影片複製到 App 自己的暫存資料夾：iOS 背景上傳由系統程序代為讀檔，
 // 讀不到「照片」App 底下的原始路徑；複製一份最穩。上傳完就刪。
 const UPLOAD_DIR_NAME = 'pending-uploads';
-/** 超過這個時間的暫存檔視為中斷遺留（較新的可能仍在 iOS 背景上傳，不能刪） */
-const STALE_TEMP_FILE_MS = 24 * 60 * 60 * 1000;
 
 let uploadDir: Directory | null = null;
 
@@ -22,19 +20,18 @@ function uploadDirectory(): Directory {
   return uploadDir;
 }
 
-/** 清掉中斷遺留的暫存檔（App 被系統關掉時，成功與否都沒機會清）。 */
-export function clearStaleUploadFiles(): void {
+/**
+ * 清空暫存資料夾。開始備份時呼叫：同時只會有一個備份（見 backupStore），
+ * 資料夾裡剩下的都是上次中斷（例如 App 被關掉）遺留的，iOS 那邊的上傳結果也已拿不回來。
+ */
+export function clearUploadFiles(): void {
   const dir = new Directory(Paths.cache, UPLOAD_DIR_NAME);
+  uploadDir = null; // 下次複製時重新建立資料夾
   if (!dir.exists) return;
-  const now = Date.now();
-  for (const entry of dir.list()) {
-    if (entry instanceof File && isStaleTempFile(entry.modificationTime, now, STALE_TEMP_FILE_MS)) {
-      try {
-        entry.delete();
-      } catch (error) {
-        console.warn('[backup] delete stale temp failed', entry.uri, error);
-      }
-    }
+  try {
+    dir.delete();
+  } catch (error) {
+    console.warn('[backup] clear temp folder failed', dir.uri, error);
   }
 }
 

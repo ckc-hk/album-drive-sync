@@ -11,7 +11,7 @@
 // 按停止會取消傳到一半的檔案；已傳完的照樣放進相簿。
 
 import { BATCH_CREATE_MAX_ITEMS, type PhotosClient, isQuotaError } from '../photos/photosClient';
-import { isAbortedError } from '../shared/sleep';
+import { isAbortedError, raceAbort } from '../shared/sleep';
 import { type AssetInfoLike, type BackupItem, buildBackupItems, shouldFlushBatch } from './backupItems';
 import {
   chunk,
@@ -56,6 +56,10 @@ export type BackupDeps = {
   readonly getAccessToken: () => Promise<string>;
   /** 毫秒；判斷存下來的 upload token 是否過期 */
   readonly now: () => number;
+  /** 上傳中的檔案超過這麼久沒有進度（App 在前景時）就視為卡住，取消後重傳 */
+  readonly stallTimeoutMs: number;
+  /** 每隔 intervalMs 呼叫 fn，回傳停止的函式（App 在背景時 JS 暫停，計時器也會停） */
+  readonly startTimer: (fn: () => void, intervalMs: number) => () => void;
   /** 重試前的等待；按停止時以 AbortedError 結束 */
   readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly photos: Pick<PhotosClient, 'createAlbum' | 'getAlbum' | 'listAlbums' | 'batchCreate'>;
@@ -139,6 +143,17 @@ export type RunOptions = {
 const UPLOAD_ATTEMPTS = 2;
 /** 上傳進度最多每隔多久回報一次 */
 const PROGRESS_INTERVAL_MS = 500;
+/** 多久檢查一次上傳是否卡住 */
+const STALL_CHECK_MS = 10_000;
+/** 兩次檢查相隔超過這麼久，代表 App 剛從背景回來（期間不算卡住） */
+const RESUMED_GAP_MS = STALL_CHECK_MS * 3;
+
+class StalledUploadError extends Error {
+  constructor(timeoutMs: number) {
+    super(`上傳卡住（超過 ${Math.round(timeoutMs / 60_000)} 分鐘沒有進度）`);
+    this.name = 'StalledUploadError';
+  }
+}
 
 const QUOTA_STOP_REASON =
   'Google 相簿暫時拒絕上傳（每日配額或頻率上限）。已完成的項目都保留了；稍後（若是每日上限則明天）再按開始會接著備份。';
@@ -237,6 +252,67 @@ function hasFreeSpace(ctx: RunContext): boolean {
 }
 
 /**
+ * 整批同時上傳一次。每個檔案有自己的取消訊號：按停止時全部取消；
+ * App 在前景時超過 stallTimeoutMs 沒有進度的，取消並以 StalledUploadError 結束。
+ * 不論原生上傳是否理會取消，取消後都立刻結束，不會卡住整批。
+ */
+async function uploadAttempt(
+  attemptList: readonly PreparedAsset[],
+  accessToken: string,
+  ctx: RunContext,
+  onBytes: (key: string, bytes: number) => void,
+): Promise<PromiseSettledResult<{ uploadToken: string }>[]> {
+  const { deps } = ctx;
+  const runSignal = ctx.options.signal;
+  const lastProgress = new Map(attemptList.map((prepared) => [prepared.assetId, deps.now()]));
+  const controllers = new Map(attemptList.map((prepared) => [prepared.assetId, new AbortController()]));
+  const stalled = new Set<string>();
+  const abortAll = () => controllers.forEach((controller) => controller.abort());
+  runSignal?.addEventListener('abort', abortAll, { once: true });
+
+  let lastCheck = deps.now();
+  const stopTimer = deps.startTimer(() => {
+    const now = deps.now();
+    if (now - lastCheck > RESUMED_GAP_MS) {
+      lastProgress.forEach((_, key) => lastProgress.set(key, now)); // 剛從背景回來：重新計時
+    }
+    lastCheck = now;
+    lastProgress.forEach((at, key) => {
+      if (now - at < deps.stallTimeoutMs || stalled.has(key)) return;
+      console.warn('[backup] upload stalled', key);
+      stalled.add(key);
+      controllers.get(key)?.abort();
+    });
+  }, STALL_CHECK_MS);
+
+  try {
+    return await Promise.allSettled(
+      attemptList.map(async (prepared) => {
+        const key = prepared.assetId;
+        const { signal } = controllers.get(key)!;
+        try {
+          const upload = deps.uploader.upload(prepared, accessToken, {
+            signal,
+            onProgress: (bytes) => {
+              lastProgress.set(key, deps.now());
+              onBytes(key, bytes);
+            },
+          });
+          return await raceAbort(upload, signal);
+        } catch (error) {
+          throw stalled.has(key) && !runSignal?.aborted ? new StalledUploadError(deps.stallTimeoutMs) : error;
+        } finally {
+          lastProgress.delete(key);
+        }
+      }),
+    );
+  } finally {
+    stopTimer();
+    runSignal?.removeEventListener('abort', abortAll);
+  }
+}
+
+/**
  * 整批同時交給系統背景上傳。暫時性失敗（網路、5xx、429）等一下再試一次；
  * 按停止時取消傳到一半的（不算失敗）。回傳成功的，暫存檔一律清掉。
  */
@@ -265,14 +341,8 @@ async function uploadBatch(
       let results: PromiseSettledResult<{ uploadToken: string }>[];
       try {
         const accessToken = await ctx.deps.getAccessToken();
-        results = await Promise.allSettled(
-          attemptList.map((prepared) =>
-            ctx.deps.uploader.upload(prepared, accessToken, {
-              signal,
-              onProgress: (bytes) => onBytes(prepared.assetId, bytes),
-            }),
-          ),
-        );
+        attemptList.forEach((prepared) => sent.set(prepared.assetId, 0)); // 重傳從 0 開始
+        results = await uploadAttempt(attemptList, accessToken, ctx, onBytes);
       } catch (error) {
         // 第一輪就失敗（例如登入過期）：整個相簿失敗。重試輪才失敗：保住第一輪已上傳的 token
         if (attempt === 1) throw error;
@@ -408,7 +478,8 @@ async function backUpAlbum(album: AlbumToBackUp, albumIndex: number, albumCount:
       currentKind = kind;
     },
     report: (phase) => {
-      const key = `${phase}|${batchItems}`;
+      // 上傳中 bytes 有增加也算新的一步：畫面上的計時代表「多久沒有進度」
+      const key = `${phase}|${batchItems}|${phase === 'uploading' ? batchBytesSent : ''}`;
       if (key !== stepKey) {
         stepKey = key;
         stepStartedAt = deps.now();
